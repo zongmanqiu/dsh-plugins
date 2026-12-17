@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Automatic max chat width",
+    "description": "When enabled, the main conversation column automatically uses the largest available width and adapts to window resizing, sidebar toggling, and the docked session panel. Only the main conversation is affected; disabling restores DSH's default width."
+  }
+}
