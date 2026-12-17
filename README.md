@@ -8,9 +8,11 @@ DeepSeek Harness（DSH）社区插件合集，维护者：[@zongmanqiu](https://
 
 > 当前状态：只准备源码，不创建 GitHub Release、不发布 npm，也不提交社区目录收录。
 
-| 插件 | 作用 | 状态 |
-|---|---|---|
-| [dsh-chat-auto-width](plugins/dsh-chat-auto-width/) | 聊天区自动最大宽度：主会话消息列自动使用最大可用宽度，随窗口、侧栏与会话面板实时适配 | ✅ 可安装 |
+| 插件 | 作用 | 版本 | 日期 |
+|---|---|---|---|
+| [dsh-chat-auto-width](plugins/dsh-chat-auto-width/) | 聊天区自动最大宽度：主会话消息列自动使用最大可用宽度，随窗口、侧栏与会话面板实时适配 | 1.0.0 | 2026-12-18 |
+
+> 版本取各插件 `package.json` 的 `version`；日期为当前版本的最后更新日期。
 
 ## 安装
 
