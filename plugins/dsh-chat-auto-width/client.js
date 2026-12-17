@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-chat-auto-max',
+  id: 'dsh-chat-auto-width',
   factory() {
-    const PLUGIN_ID = 'dsh-chat-auto-max'
+    const PLUGIN_ID = 'dsh-chat-auto-width'
     const CSS = String.raw`
       /*
        * DSH 主会话自动最大宽度。
@@ -68,7 +68,7 @@ window.__ModuleLoader__.load({
           style.textContent = CSS
           document.head.append(style)
           return () => style.remove()
-        }, 'dsh-chat-auto-max stylesheet')
+        }, 'dsh-chat-auto-width stylesheet')
       },
     }
   },
