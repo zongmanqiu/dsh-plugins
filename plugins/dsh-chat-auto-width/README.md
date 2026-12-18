@@ -11,10 +11,6 @@ DeepSeek Harness 会话页插件：让**主会话**的消息列自动使用当�
 - 纯前端 CSS 注入：无构建步骤、无网络请求、不注册服务、不添加工具、不修改 DSH 安装目录。
 - 在「插件」中停用后立即恢复 DSH 默认宽度、宽度把手和原有的自定义宽度设置。
 
-![聊天区自动最大宽度：桌面窗口内主会话填满中心栏](assets/screenshot-auto-width.png)
-
-![会话面板停靠时聊天区自动让出空间](assets/screenshot-docked-panel.png)
-
 ## 安装与停用
 
 从 GitHub 安装（把 `web` 换成你使用的 DSH profile 名；桌面端通常是 `desktop`）：
@@ -56,13 +52,7 @@ dsh plugin --profile web add github:zongmanqiu/dsh-plugins#path:/plugins/dsh-cha
 
 目标环境：DSH `0.3.0-rc.2`（Electron 44.11.5，Web 客户端），`package.json` 通过 `engines.dsh: "^0.3.0-rc.2"` 声明。本插件依赖 DSH 内部 CSS 变量名与布局约定；DSH 升级后若宽度机制变化，请先停用本插件并检查 DETAIL 中的兼容性说明。
 
-## 仓库与发布规则
+## 仓库地址
 
-- 仓库地址：<https://github.com/zongmanqiu/dsh-plugins>
-- 发布规则：[Awesome DSH Plugin contributing.md](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
-- 许可证：MIT（跟随 DSH 官方项目）
-- 当前只准备源码，不创建 GitHub Release、不发布 npm，也不提交社区目录收录。
-
-## License
-
-MIT
+- GitHub: <https://github.com/zongmanqiu/dsh-plugins>
+- Gitee: <https://gitee.com/qiuzongman/dsh-plugins>
