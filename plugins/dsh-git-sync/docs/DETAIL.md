@@ -32,6 +32,6 @@
 
 ## 兼容性
 
-Host 入口只注入核心 `tools` 服务；`credentials`、`webServer`、`configEditor`、`pluginManager` 等通过 `ctx.get` 按需读取，缺失时局部降级。插件不声明 `engines.dsh`，DSH 版本号变化本身不会阻止加载；内部接口变化由 `npm run compat` 与上游巡检发现。
+Host 入口只注入核心 `tools` 服务；`credentials`、`webServer`、`configEditor`、`pluginManager` 等通过 `ctx.get` 按需读取，缺失时局部降级。`engines.dsh` 为 `>=0.4.0-rc.1`（仅下限、无上限），所以 DSH 版本号变化本身不会阻止加载；内部接口变化由 `npm run compat` 与上游巡检发现。
 
-0.4.0-rc.1 复验（2026-12-27，插件 4.1.0）：以本地目录链接安装，`list_plugins` 中 `include:dsh-git-sync` 的 `fiberPhase` 为 `active`；运行中的工具列表包含 5 个 `plugin_sync_*` 工具，`plugin_sync_status` 实际返回配置、令牌已配置状态以及两个插件的 4.1.0 / 1.1.0 版本；设置页 `settings.section` 插槽的 `dsh-git-sync` 注册项为 `active`。
+0.4.0-rc.1 复验（2026-12-27，插件 4.1.1）：以本地目录链接安装，`engines.dsh` 为 `>=0.4.0-rc.1`；`list_bundles` 显示 4.1.1 且无 `incompatible-version`，`list_plugins` 中 `include:dsh-git-sync` 的 `fiberPhase` 为 `active`；运行中的工具列表包含 5 个 `plugin_sync_*` 工具，`plugin_sync_status` 实际返回配置、令牌已配置状态以及两个插件的 4.1.1 / 1.1.1 版本；设置页 `settings.section` 插槽的 `dsh-git-sync` 注册项为 `active`。DSH 自带匹配器实测 0.4.0-rc.2、0.4.0、0.4.1-rc.1、0.5.0-alpha.1、1.0.0 均被接受，0.3.9 被拒。

@@ -50,7 +50,7 @@ dsh plugin --profile web add github:zongmanqiu/dsh-plugins#path:/plugins/dsh-cha
 
 ## 兼容性
 
-已验证环境：DSH `0.4.0-rc.1`（Windows 桌面版）。插件不声明 `engines.dsh` 或 DSH `peerDependencies`，因此 DSH 正常升级不会仅因版本号变化被拒绝加载。
+已验证环境：DSH `0.4.0-rc.1`（Windows 桌面版）。`package.json` 通过 `engines.dsh: ">=0.4.0-rc.1"` 声明最低支持版本，不设上限、也不依赖 DSH `peerDependencies`；后续 DSH 正式版与预发布版都会被接受，不会仅因版本号变化被拒绝加载。
 
 本插件依赖 DSH 内部 CSS 变量与布局约定；只要这些接口不变即可继续使用。运行时若检测到 `--dsh-conversation-column-width` / `--dsh-conversation-viewport-width` 不再可用，会自动撤下自身样式、保留宿主原布局并在控制台给出一次警告，此时需要适配。兼容性契约检查与升级适配流程见仓库 [WORKFLOW.md](../../WORKFLOW.md)。
 

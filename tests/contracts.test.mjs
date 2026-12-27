@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { checkHostContracts, checkVersionGate, CONTRACT_CHECKS } from '../scripts/lib/contracts.mjs'
+import { fileURLToPath } from 'node:url'
+import { checkHostContracts, checkVersionRequirement, CONTRACT_CHECKS } from '../scripts/lib/contracts.mjs'
+
+const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins')
 
 function writeFixture(root, relative, content) {
   const file = join(root, relative)
@@ -79,12 +82,35 @@ test('a missing host file fails without throwing', (t) => {
   assert.match(result.checks.find(check => check.id === 'tools-service').error, /ENOENT|no such file/i)
 })
 
-test('version gates reject engines.dsh and DSH peer dependencies', () => {
-  assert.deepEqual(checkVersionGate({ name: 'p', version: '1.0.0' }), [])
-  assert.deepEqual(checkVersionGate({ name: 'p', engines: { node: '>=20' } }), [])
-  assert.equal(checkVersionGate({ engines: { dsh: '^0.4.0-rc.1' } }).length, 1)
-  assert.equal(checkVersionGate({ engines: { dsh: '*' } }).length, 1)
-  assert.equal(checkVersionGate({ peerDependencies: { '@deepseek-ai/dsh': '0.4.0-rc.1' } }).length, 1)
-  assert.equal(checkVersionGate({ peerDependencies: { '@deepseek-ai/dsh-tools': '0.4.0-rc.1' } }).length, 1)
-  assert.equal(checkVersionGate({ peerDependencies: { 'some-other-plugin': '1.0.0' } }).length, 0)
+test('version requirement must be a single lower bound with no upper limit', () => {
+  assert.deepEqual(checkVersionRequirement({ engines: { dsh: '>=0.4.0-rc.1' } }, '0.4.0-rc.1'), [])
+  assert.deepEqual(checkVersionRequirement({ engines: { dsh: '>=0.4.0-rc.1' } }, '0.4.1-rc.1'), [])
+  assert.deepEqual(checkVersionRequirement({ engines: { dsh: '>=0.4.0-rc.1' } }, '0.5.0-alpha.1'), [])
+  assert.deepEqual(checkVersionRequirement({ engines: { dsh: '>=0.4.0-rc.1' } }, '1.0.0'), [])
+
+  for (const range of ['^0.4.0-rc.1', '~0.4.0-rc.1', '>=0.4.0-rc.1 <0.5.0-0', '>=0.4.0-rc.1 || >=0.5.0', '*', '', '>=0.4.0-rc.1, <0.5.0']) {
+    assert.ok(checkVersionRequirement({ engines: { dsh: range } }, '0.4.0-rc.1').length > 0, range)
+  }
+  assert.equal(checkVersionRequirement({ name: 'p' }, '0.4.0-rc.1').length, 1)
+  assert.equal(checkVersionRequirement({ name: 'p', engines: { node: '>=20' } }, '0.4.0-rc.1').length, 1)
+  assert.equal(checkVersionRequirement({ engines: { dsh: 1 } }, '0.4.0-rc.1').length, 1)
+  assert.ok(checkVersionRequirement({ engines: { dsh: '>=0.4.0-rc.1' } }, '0.3.9').length > 0)
+  assert.ok(checkVersionRequirement({ engines: { dsh: '>=0.4.0' } }, '0.4.0-rc.1').length > 0)
+})
+
+test('DSH peer dependencies are rejected; unrelated peers are allowed', () => {
+  const base = { engines: { dsh: '>=0.4.0-rc.1' } }
+  assert.equal(checkVersionRequirement({ ...base, peerDependencies: { '@deepseek-ai/dsh': '0.4.0-rc.1' } }, '0.4.0-rc.1').length, 1)
+  assert.equal(checkVersionRequirement({ ...base, peerDependencies: { '@deepseek-ai/dsh-tools': '0.4.0-rc.1' } }, '0.4.0-rc.1').length, 1)
+  assert.equal(checkVersionRequirement({ ...base, peerDependencies: { '@deepseek-ai/cordis': '^4.0.0', 'some-other-plugin': '1.0.0' } }, '0.4.0-rc.1').length, 0)
+})
+
+test('both plugin manifests keep a lower bound that accepts future DSH versions', () => {
+  for (const dir of ['dsh-chat-auto-width', 'dsh-git-sync']) {
+    const manifest = JSON.parse(readFileSync(join(pluginRoot, dir, 'package.json'), 'utf8'))
+    assert.equal(typeof manifest.engines?.dsh, 'string', dir)
+    for (const runtime of ['0.4.0-rc.1', '0.4.0', '0.4.1-rc.1', '0.5.0-alpha.1', '1.0.0']) {
+      assert.deepEqual(checkVersionRequirement(manifest, runtime), [], `${dir} @ ${runtime}`)
+    }
+  }
 })

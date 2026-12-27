@@ -1,18 +1,20 @@
 # DSH Upgrade Resilience Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **2026-12-27 revision:** 对比 `dsh-restart-now` 后，实施结果由“删除 engines.dsh”改为“`engines.dsh` 只写最低版本下限 `>=0.4.0-rc.1`，不设上限”；插件版本相应为 `1.1.1` / `4.1.1`。
 
 **Goal:** 让两个插件不再因 DSH 版本号升级被拒绝加载，并在 DSH 内部接口未变时持续可用；内部接口变化时能够安全降级并被自动发现。
 
-**Architecture:** 删除 `engines.dsh` 版本门槛；`dsh-git-sync` 只硬依赖 `tools` 服务，其余能力按需探测，延迟启动改用原生定时器；`dsh-chat-auto-width` 保留内部 CSS 依赖但增加运行时能力守卫；根目录新增零依赖的兼容检查脚本、Node 测试与每日上游巡检工作流。
+**Architecture:** `engines.dsh` 仅声明最低版本下限（无上限）；`dsh-git-sync` 只硬依赖 `tools` 服务，其余能力按需探测，延迟启动改用原生定时器；`dsh-chat-auto-width` 保留内部 CSS 依赖但增加运行时能力守卫；根目录新增零依赖的兼容检查脚本、Node 测试与每日上游巡检工作流。
 
 **Tech Stack:** Node.js ESM、Node 内置测试运行器、DSH Cordis 插件接口、npm registry、GitHub Actions。
 
 ## Global Constraints
 
-- 不使用 `engines.dsh` 或 DSH peerDependencies 声明版本门槛。
+- `engines.dsh` 仅写最低版本下限（如 `>=0.4.0-rc.1`），不设上限、不用 caret/tilde，不写 DSH peerDependencies。
 - 不引入运行时第三方依赖；测试与脚本使用 Node 内置能力。
-- 插件版本：`dsh-chat-auto-width@1.1.0`、`dsh-git-sync@4.1.0`；日期 2026-12-27。
+- 插件版本：`dsh-chat-auto-width@1.1.1`、`dsh-git-sync@4.1.1`；日期 2026-12-27。
 - GitHub 推送经 `http://127.0.0.1:7897` 代理；推送目标 `origin main`。
 
 ---
@@ -26,7 +28,7 @@
 **Interfaces:**
 - Produces: `CONTRACT_FILES`、`checkHostContracts(dirs)`（返回 `{ ok, checks }`）、`checkVersionGate(packageJson)`（返回问题数组）。
 
-- [ ] 写失败测试：构造临时 DSH 包目录，包含 `src/client/skeleton/ConversationRoot.module.css` 等文件；完整夹具断言通过，删去任一变量或 DOM 属性断言失败；`engines.dsh` / DSH peerDependency 存在时断言失败。
+- [ ] 写失败测试：构造临时 DSH 包目录，包含 `src/client/skeleton/ConversationRoot.module.css` 等文件；完整夹具断言通过，删去任一变量或 DOM 属性断言失败；缺少 `engines.dsh`、使用上限/caret 范围或带 DSH peerDependency 时断言失败；仅下限范围对未来版本断言通过。
 - [ ] 运行 `npm test` 观察失败（模块尚未存在）。
 - [ ] 实现 `scripts/lib/contracts.mjs`，读取指定文件并做标记检查。
 - [ ] 再次运行测试确认通过。
@@ -84,11 +86,11 @@
 ### Task 5: 元数据、文档与流程
 
 **Files:**
-- Modify: 两个插件的 `package.json`（删除 `engines.dsh`，升版本）、两个插件 `README.md`、`docs/DETAIL.md`、根 `README.md`、`WORKFLOW.md`
+- Modify: 两个插件的 `package.json`（`engines.dsh` 改为仅下限并升版本）、两个插件 `README.md`、`docs/DETAIL.md`、根 `README.md`、`WORKFLOW.md`
 
-- [ ] 删除两个插件的 `engines.dsh`；版本改为 `1.1.0` / `4.1.0`。
+- [ ] 给两个插件的 `engines.dsh` 写入仅下限范围 `>=0.4.0-rc.1`；版本改为 `1.1.1` / `4.1.1`。
 - [ ] 更新根 README 表格的版本与日期。
-- [ ] 更新插件 README/DETAIL 的兼容性说明：不设版本门槛，说明内部接口依赖、运行时降级与升级巡检。
+- [ ] 更新插件 README/DETAIL 的兼容性说明：只设最低版本下限，说明内部接口依赖、运行时降级与升级巡检。
 - [ ] 更新 `WORKFLOW.md`：删除版本范围声明要求，新增“DSH 升级适配”步骤；将文件纳入 git。
 - [ ] 运行 `npm test` 全量通过。
 - [ ] 提交。

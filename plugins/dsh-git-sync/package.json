@@ -1,6 +1,6 @@
 {
   "name": "dsh-git-sync",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "每 X 天自动检查并把 DSH 设置、插件与可选会话推送到私有 Git 仓库，支持手动推送与带快照的覆盖恢复；零第三方依赖。",
   "keywords": [
     "dsh",
@@ -20,6 +20,9 @@
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
+  },
+  "engines": {
+    "dsh": ">=0.4.0-rc.1"
   },
   "files": [
     "index.js",

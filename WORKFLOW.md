@@ -14,7 +14,7 @@
    2. `type` 填 `"module"`，`license` 填 `"MIT"`。
    3. `exports` 暴露入口：`"."`、`"./client"`、`"./locale/*.json"`、`"./icon"`（按实际存在的文件调整）。
    4. `files` 列出打包内容：`index.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`docs`、`icon.svg`、`README.md`、`LICENSE`。
-   5. **不要写 `engines.dsh`，也不要写 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`**：DSH 会把它们当作版本门槛，仅版本号变化就可能拒绝加载插件。版本兼容性由运行时能力探测与仓库兼容巡检负责。
+   5. **`engines.dsh` 只写最低支持版本（仅下限）**：例如 `"engines": { "dsh": ">=0.4.0-rc.1" }`。不要用 `^`、`~`、上限、通配符或 `||`，也不要再写 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`。DSH 用 `includePrerelease: true` 匹配，仅下限的范围会接受所有后续正式版与预发布版；caret 或上限范围会在版本升级时阻止加载。版本兼容性由运行时能力探测与仓库兼容巡检负责。
    6. **必须声明 `dsh.bundle.patch`**，指向同目录的 `cordis.patch.yml`。只写 `dsh.client` 无法安装，会被市场校验拒绝。
    7. 带前端 UI 时才加 `dsh.client`（`platform`、`inject`）。
    8. `repository.url` 指向本仓库，`repository.directory` 填 `plugins/<插件名>`；`homepage`、`bugs` 同理。
@@ -135,7 +135,7 @@
 1. **自动巡检**：`.github/workflows/dsh-compat.yml` 每日检查 npm 上 `@deepseek-ai/dsh` 的最高已发布版本（含预发布）。若高于 `.dsh-compat.json` 的 `verifiedDshVersion`，会下载对应版本的 `dsh-client-ui-conversation`、`dsh-client-ui-session-panel`、`dsh-tools` 包运行契约检查；内部接口变化时创建/更新 GitHub issue，接口未变则不打扰。
 2. **本地复核**：安装新 DSH 后运行 `npm test` 与 `npm run compat`。桌面版 DSH 的包位于 `app.asar` 内，需要用 DSH 自带的 Electron 可执行文件运行（设置 `ELECTRON_RUN_AS_NODE=1` 并继承 `DSH_INSTALL_DIR`）；npm 安装版或源码检出可直接通过 `--dsh <路径>` 或 `DSH_INSTALL_DIR` 指定安装目录。
 3. **适配**：根据 `npm run compat` 的失败项（缺失的 CSS 变量、DOM 标记、服务方法）查看 DSH 安装目录的 `docs/upgrade-guide/`，修改插件。访问内部接口时必须保留运行时探测或失败降级：不可用时撤下自身样式或局部功能，不能让宿主页面或整个插件报错。
-4. **真实验证**：在 `plugin_manager` 中重新组合/启用插件，确认 `list_bundles` 无 `incompatible-version`、对应插件行 `active`；手动验证核心功能；补充 `DETAIL.md` 验证记录并提升插件 `package.json` 的 `version` 与根 README 表格。
+4. **真实验证**：在 `plugin_manager` 中重新组合/启用插件，确认 `list_bundles` 无 `incompatible-version`、对应插件行 `active`；手动验证核心功能；补充 `DETAIL.md` 验证记录并提升插件 `package.json` 的 `version` 与根 README 表格。若本次适配提高了最低支持版本，同步更新 `engines.dsh` 下限（仍不设上限）。
 5. **记录与发布**：把 `.dsh-compat.json` 的 `verifiedDshVersion` 更新为本次验证的 DSH 版本，提交推送，并关闭对应的上游巡检 issue。
 
-> 不要重新加入版本门槛：兼容性由运行时能力探测和本流程负责，而不是由 `engines.dsh` 阻止所有新版本。
+> 不要给 `engines.dsh` 加上限或改成 caret：只保留最低版本下限；真正的 API 兼容性由运行时能力探测和本流程负责，而不是让版本号阻止未来版本加载。

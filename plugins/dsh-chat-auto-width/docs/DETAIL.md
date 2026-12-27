@@ -59,7 +59,7 @@
 ## 范围和限制
 
 - 只匹配 `data-conversation-content[data-conversation-variant='main']`，嵌入会话（`embedded`）使用宿主原宽度。
-- 依赖 DSH 的内部 CSS 变量与属性名（`--dsh-chat-content-width-resolved`、`--dsh-conversation-column-width`、`--dsh-conversation-viewport-width`、`--dsh-chat-end-reserve`、`--dsh-session-panel-reserve-room`、`data-session-panel-probe`）。已在 0.4.0-rc.1 上核对；插件不声明 `engines.dsh`，版本号变化本身不会阻止加载。若未来宿主移除或改名这些接口，需要适配。
+- 依赖 DSH 的内部 CSS 变量与属性名（`--dsh-chat-content-width-resolved`、`--dsh-conversation-column-width`、`--dsh-conversation-viewport-width`、`--dsh-chat-end-reserve`、`--dsh-session-panel-reserve-room`、`data-session-panel-probe`）。已在 0.4.0-rc.1 上核对；`engines.dsh` 为 `>=0.4.0-rc.1`（仅下限、无上限），后续 DSH 版本号升级仍会被接受。若未来宿主移除或改名这些接口，需要适配。
 - 运行时守卫：`client.js` 在注入样式后监听主会话容器（`data-conversation-content[data-conversation-variant='main']`），读取宿主发布的 `--dsh-conversation-column-width` 与 `--dsh-conversation-viewport-width`。二者都能算出非零长度时保持自动宽度；等待 3 帧仍不可用则移除自身样式并输出一次带插件名的警告，不把宿主布局改坏。宿主接口未变时守卫自动结束，不持续监听。
 - 仓库的 `scripts/dsh-compat.mjs` 与 `tests/chat-auto-width.test.mjs` 维护上述插件契约与守卫行为；升级适配流程见仓库根目录 `WORKFLOW.md`。
 - 插件不修改 DSH 安装目录、不写 profile 文件、不占用网络端口。Client 入口在 `ctx.effect` 内注入单个 `<style data-plugin="dsh-chat-auto-width">`，停用或热重载时由清理函数移除样式、观察器与未执行的帧回调。
@@ -79,4 +79,4 @@
 | 窄窗最大化 | 面板由浮层自动转为停靠，列宽 1244px；无需刷新或手动调整。 |
 | 停用插件 | 列宽立即回到宿主默认 880px（用户气泡宽 618px），插件注入的样式一并移除；重新启用后恢复 1592px（用户气泡宽 1124px）。 |
 
-0.4.0-rc.1 复验（2026-12-27，插件 1.1.0）：在 DSH 0.4.0-rc.1 上以本地目录链接安装。`list_bundles` 不再报告 `incompatible-version`，`list_plugins` 中 `include:dsh-chat-auto-width` 的 `fiberPhase` 为 `active`。Windows 桌面窗口 1282×821、左侧栏展开时，可访问性树中聊天正文文本的最大边界宽度为 944px，超过宿主默认内容列上限 880px，确认自动最大宽度样式在 0.4.0-rc.1 上生效。运行时守卫与清理路径由 `tests/chat-auto-width.test.mjs` 覆盖。
+0.4.0-rc.1 复验（2026-12-27，插件 1.1.1）：在 DSH 0.4.0-rc.1 上以本地目录链接安装。`engines.dsh` 为 `>=0.4.0-rc.1`，`list_bundles` 不再报告 `incompatible-version`，`list_plugins` 中 `include:dsh-chat-auto-width` 的 `fiberPhase` 为 `active`；用 DSH 自带的 `evaluatePluginCompatibility` 实测 `0.4.0-rc.2`、`0.4.0`、`0.4.1-rc.1`、`0.5.0-alpha.1`、`1.0.0` 均被接受，`0.3.9` 被拒。Windows 桌面窗口 1282×821、左侧栏展开时，可访问性树中聊天正文文本的最大边界宽度为 944px，超过宿主默认内容列上限 880px，确认自动最大宽度样式在 0.4.0-rc.1 上生效。运行时守卫与清理路径由 `tests/chat-auto-width.test.mjs` 覆盖。

@@ -8,13 +8,13 @@ DeepSeek Harness（DSH）社区插件合集。
 
 | 插件 | 作用 | 版本 | 日期 |
 |---|---|---|---|
-| [dsh-chat-auto-width](plugins/dsh-chat-auto-width/) | 聊天区自动最大宽度：主会话消息列自动使用最大可用宽度，随窗口、侧栏与会话面板实时适配 | 1.1.0 | 2026-12-27 |
-| [dsh-git-sync](plugins/dsh-git-sync/) | 每 X 天自动检查并把 DSH 设置、插件清单与可选会话推送到私有 Git 仓库，支持进度提示、仓库说明与同步历史、带快照的并集覆盖恢复 | 4.1.0 | 2026-12-27 |
+| [dsh-chat-auto-width](plugins/dsh-chat-auto-width/) | 聊天区自动最大宽度：主会话消息列自动使用最大可用宽度，随窗口、侧栏与会话面板实时适配 | 1.1.1 | 2026-12-27 |
+| [dsh-git-sync](plugins/dsh-git-sync/) | 每 X 天自动检查并把 DSH 设置、插件清单与可选会话推送到私有 Git 仓库，支持进度提示、仓库说明与同步历史、带快照的并集覆盖恢复 | 4.1.1 | 2026-12-27 |
 
 > 版本取各插件 `package.json` 的 `version`；日期为当前版本的最后更新日期。
 
 ## 兼容性策略
 
-- 插件不在 `package.json` 中声明 DSH 版本范围（`engines.dsh` / DSH `peerDependencies`），DSH 正常升级不会仅因版本号变化而拒绝加载插件。
+- 插件在 `engines.dsh` 中只声明最低支持版本（当前为 `>=0.4.0-rc.1`），不设上限、不用 `^`/`~`，也不再声明 DSH 的 `peerDependencies`。DSH 按 `includePrerelease: true` 匹配，因此后续正式版和预发布版都会被接受，不会仅因版本号变化被拒绝加载。
 - 插件按实际运行时接口能力工作：`dsh-chat-auto-width` 在内部宽度变量缺失时自动撤下样式，`dsh-git-sync` 对可选宿主服务按需探测并局部降级。
 - 内部接口的真实变化由 `npm test`、`npm run compat` 与每日上游巡检发现；适配流程见 [WORKFLOW.md](WORKFLOW.md)。

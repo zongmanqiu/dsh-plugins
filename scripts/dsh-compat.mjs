@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkHostContracts, checkVersionGate } from './lib/contracts.mjs'
+import { checkHostContracts, checkVersionRequirement } from './lib/contracts.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(scriptDir, '..')
@@ -41,8 +41,8 @@ export async function runCompatCheck({ dshDir, pluginsRoot = join(repoRoot, 'plu
       report(false, `manifest ${pluginDir}`, `invalid package.json: ${error instanceof Error ? error.message : error}`)
       continue
     }
-    const problems = checkVersionGate(manifest)
-    report(problems.length === 0, `manifest ${manifest.name}: no DSH version gate`, problems.join('; '))
+    const problems = checkVersionRequirement(manifest, dshManifest.version)
+    report(problems.length === 0, `manifest ${manifest.name}: DSH minimum version with no upper bound`, problems.join('; '))
   }
 
   const scopeRoot = dirname(dshDir)

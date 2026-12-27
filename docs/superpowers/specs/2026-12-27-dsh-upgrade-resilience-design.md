@@ -1,7 +1,9 @@
 # DSH 本体升级韧性与自动巡检设计
 
 日期：2026-12-27
-状态：已确认
+状态：已确认（2026-12-27 修订：仅下限声明）
+
+> 修订说明：最初方案选择彻底删除 `engines.dsh`。对比本机 `dsh-restart-now` 后发现，它用 `>=0.2.0-0` 这种仅下限范围，既保留版本要求，又不会被后续版本拦截；DSH 源码 `dsh-app-boot/src/plugin-compatibility.ts` 用 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 匹配。因此最终改为 `engines.dsh: ">=0.4.0-rc.1"`，插件版本相应为 `1.1.1` / `4.1.1`。
 
 ## 背景
 
@@ -24,9 +26,9 @@ DSH 会把不满足 `engines.dsh` 的插件直接拒绝加载（`incompatible-ve
 
 ## 方案
 
-### 1. 取消版本号门槛
+### 1. 版本声明：仅下限、无上限
 
-两个插件的 `package.json` 都删除 `engines.dsh`，并确认不存在 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`。DSH 文档说明：两者都不存在时，插件可在任何版本加载。版本兼容性改由运行时能力探测和巡检脚本负责。
+两个插件在 `package.json` 的 `engines.dsh` 中只声明最低支持版本 `>=0.4.0-rc.1`，不设上限、不使用 caret/tilde，也不再声明 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`。DSH 用 `includePrerelease: true` 匹配该范围，因此会接受 0.4.0-rc.1 及之后所有正式版与预发布版，同时插件页/市场仍能看到版本要求。版本兼容性由运行时能力探测和巡检脚本负责。
 
 ### 2. 运行时兼容层
 
@@ -47,7 +49,7 @@ DSH 会把不满足 `engines.dsh` 的插件直接拒绝加载（`incompatible-ve
 
 - 新增根 `package.json`，提供 `npm test`（Node 内置测试运行器）与 `npm run compat`。
 - 新增 `scripts/dsh-compat.mjs`：针对当前安装的 DSH 检查
-  1. 两个插件没有版本门槛声明；
+  1. 两个插件的 `engines.dsh` 是仅下限范围，且当前运行版本满足下限；
   2. `dsh-chat-auto-width` 依赖的内部 CSS 变量与 DOM 属性仍存在于 DSH 的 `ui-conversation` / `ui-session-panel` 包中；
   3. `dsh-git-sync` 的 `inject` 仍是最小集合 `['tools']`，且 DSH `dsh-tools` 包仍提供 `tools` 服务及 `register(tool)` 方法。
 - 新增 `scripts/check-upstream.mjs` 与 `.github/workflows/dsh-compat.yml`：每天检查 npm 上 `@deepseek-ai/dsh` 的最高已发布版本（包含预发布版）。若高于 `.dsh-compat.json` 记录的已验证版本，则下载对应版本的 `dsh-client-ui-conversation`、`dsh-client-ui-session-panel`、`dsh-tools` 包并运行契约检查；契约缺失时创建/更新 GitHub issue 提醒适配，契约仍满足时不打扰。
@@ -55,8 +57,8 @@ DSH 会把不满足 `engines.dsh` 的插件直接拒绝加载（`incompatible-ve
 
 ### 4. 版本与文档
 
-- `dsh-chat-auto-width`：`1.0.0` → `1.1.0`
-- `dsh-git-sync`：`4.0.0` → `4.1.0`
+- `dsh-chat-auto-width`：`1.0.0` → `1.1.0` → `1.1.1`
+- `dsh-git-sync`：`4.0.0` → `4.1.0` → `4.1.1`
 - 同步根 `README.md` 表格、两个插件 README 的兼容性说明及 `docs/DETAIL.md`，更新日期为 2026-12-27。
 - `WORKFLOW.md` 纳入版本控制。
 
@@ -65,6 +67,7 @@ DSH 会把不满足 `engines.dsh` 的插件直接拒绝加载（`incompatible-ve
 1. `npm test` 全部通过（测试先行：先看到失败再实现）。
 2. 用本地 DSH 0.4.0-rc.1 运行 `npm run compat`（通过 `ELECTRON_RUN_AS_NODE=1` 运行，因为安装位于 `app.asar`）。
 3. 在 profile 中重新组合/启用两个插件，`plugin_manager` 的 `list_bundles` 不再出现 `incompatible-version`，插件行激活。
+   已用 DSH 自带的 `evaluatePluginCompatibility` 验证：`engines.dsh: ">=0.4.0-rc.1"` 对 `0.3.9` 拒绝，对 `0.4.0-rc.1`、`0.4.0-rc.2`、`0.4.0`、`0.4.1-rc.1`、`0.5.0-alpha.1`、`1.0.0` 均接受。
 4. 验证 `dsh-git-sync` 的注册工具/设置页插槽与状态 API 可用；验证 `dsh-chat-auto-width` 的客户端样式实际生效。
 5. 提交并证明 `git push origin main` 成功。
 
