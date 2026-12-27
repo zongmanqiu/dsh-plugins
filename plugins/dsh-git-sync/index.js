@@ -1,13 +1,17 @@
 import { Config, normalizeConfig } from './lib/config.js'
 import { resolveDshHome, resolveProfileDir } from './lib/profile.js'
 import { getToken, setToken } from './lib/credentials.js'
-import { shouldRunEveryDays, loadState, saveState } from './lib/schedule.js'
+import { scheduleBoot, shouldRunEveryDays, loadState, saveState } from './lib/schedule.js'
 import { createService } from './lib/service.js'
 import { registerApi } from './lib/api.js'
 
 export { Config }
 
-export const inject = ['timer', 'tools', 'credentials', 'webServer']
+// Only core tool registration is a hard dependency. Credentials, the web
+// server, and the configuration editor are looked up on demand where used so
+// optional host services can disappear without preventing the whole plugin
+// from activating.
+export const inject = ['tools']
 
 function defineTool(name, description, properties, required, execute) {
   return {
@@ -60,8 +64,7 @@ export function apply(ctx, config) {
         running = false
       }
     }
-    const boot = ctx.timeout(() => { void runOnce() }, 5000)
-    return () => boot()
+    return scheduleBoot(() => { void runOnce() }, 5000)
   }, 'dsh-git-sync: startup')
 
   registerApi(ctx, service, getToken)
