@@ -1,0 +1,11 @@
+{
+  "name": "dsh-plugins",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek Harness community plugins monorepo",
+  "scripts": {
+    "test": "node --test",
+    "compat": "node scripts/dsh-compat.mjs",
+    "check:upstream": "node scripts/check-upstream.mjs"
+  }
+}
