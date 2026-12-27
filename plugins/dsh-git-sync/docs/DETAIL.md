@@ -17,7 +17,7 @@
 | `lib/credentials.js` | 本地凭据记录与临时 AskPass |
 | `lib/providers.js` | GitHub/Gitee 私有仓库校验 |
 | `lib/git.js` | 临时工作区、默认分支探测、commit/push |
-| `lib/schedule.js` | 间隔天数判定与状态文件 |
+| `lib/schedule.js` | 间隔天数判定、状态文件与启动延迟定时器 |
 | `lib/snapshots.js` | 覆盖前本地快照 |
 | `lib/service.js` | 业务服务、连接测试、体积统计与快照回滚 |
 | `lib/api.js` | Host HTTP 路由 |
@@ -28,4 +28,8 @@
 
 ## 验证
 
-13 个 JS 文件通过 `node --check`；离线端到端测试覆盖配置校验、首次与间隔判定、私仓校验、设置与清单收集、会话排除、快照回滚、覆盖恢复与 Host API 路由。
+13 个 JS 文件通过 `node --check`；离线端到端测试覆盖配置校验、首次与间隔判定、私仓校验、设置与清单收集、会话排除、快照回滚、覆盖恢复与 Host API 路由。仓库根目录的 `npm test` 还覆盖启动定时器的触发与取消、Host `inject` 最小集合、可选 `credentials` / `webServer` 服务缺失时的降级；`npm run compat` 检查 DSH 核心 `tools` 服务契约。
+
+## 兼容性
+
+Host 入口只注入核心 `tools` 服务；`credentials`、`webServer`、`configEditor`、`pluginManager` 等通过 `ctx.get` 按需读取，缺失时局部降级。插件不声明 `engines.dsh`，DSH 版本号变化本身不会阻止加载；内部接口变化由 `npm run compat` 与上游巡检发现。

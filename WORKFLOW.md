@@ -1,0 +1,141 @@
+# 工作流程
+
+本仓库是 DSH 插件的源码合集（monorepo）。日常只有两类操作：**新增插件**和**更新插件**。提交到插件市场索引是这两类操作各自的最后一步，不是发布插件本身的前提。
+
+## 一、新增插件
+
+1. **建插件目录**
+
+   在 `plugins/` 下新建一个子目录，目录名即插件名（如 `plugins/<插件名>`）。所有文件都放进这个目录，不要散落到仓库根目录。
+
+2. **写 `package.json`**
+
+   1. `name` 与目录名一致，`version` 从 `1.0.0` 起；`description` 用一句话写清功能，不写营销词。
+   2. `type` 填 `"module"`，`license` 填 `"MIT"`。
+   3. `exports` 暴露入口：`"."`、`"./client"`、`"./locale/*.json"`、`"./icon"`（按实际存在的文件调整）。
+   4. `files` 列出打包内容：`index.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`docs`、`icon.svg`、`README.md`、`LICENSE`。
+   5. **不要写 `engines.dsh`，也不要写 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`**：DSH 会把它们当作版本门槛，仅版本号变化就可能拒绝加载插件。版本兼容性由运行时能力探测与仓库兼容巡检负责。
+   6. **必须声明 `dsh.bundle.patch`**，指向同目录的 `cordis.patch.yml`。只写 `dsh.client` 无法安装，会被市场校验拒绝。
+   7. 带前端 UI 时才加 `dsh.client`（`platform`、`inject`）。
+   8. `repository.url` 指向本仓库，`repository.directory` 填 `plugins/<插件名>`；`homepage`、`bugs` 同理。
+
+3. **写 `cordis.patch.yml`**
+
+   内容是把插件插入宿主的主入口，至少包含 `id` 和 `name`，两者都用插件名：
+
+   ```yaml
+   - insert:
+       - id: <插件名>
+         name: '<插件名>'
+   ```
+
+4. **实现代码**
+
+   1. `index.js`：宿主侧入口（如有）。
+   2. `client.js`：前端入口，在 `ctx.effect` 内注入样式或脚本，并返回清理函数，确保停用和热重载时能完全移除。
+   3. `locale/zh.json`、`locale/en.json`：中英文案，保持键一致。
+   4. `icon.svg`：仓库内图标。注意市场卡片的 `icon` 字段只接受 GitHub 托管的位图（png/jpg/jpeg/webp），SVG 会被拒绝；不填则回退到作者头像。
+
+5. **写文档**
+
+   1. 插件目录的 `README.md`：功能、安装命令、实现要点、兼容性、仓库地址。安装命令指向本仓库子目录：
+
+      ```sh
+      dsh plugin --profile web add github:zongmanqiu/dsh-plugins#path:/plugins/<插件名>
+      ```
+
+   2. `docs/DETAIL.md`：设计说明、关键实现、验证记录。
+   3. 许可证文件 `LICENSE`（MIT，与本仓库根目录一致）。
+
+6. **本地验证**
+
+   1. 用插件管理器从本地目录安装并启用，确认功能生效。
+   2. 停用插件，确认宿主默认状态、把手、用户原有设置完整恢复。
+   3. 检查无网络请求、无凭据读取、无安装目录/ profile 写入。
+
+7. **提交推送**
+
+   提交全部新增文件并推送到 GitHub `main`。
+
+8. **更新根目录 `README.md`**
+
+   在插件表格里新增一行，填写插件名、功能、版本、最后更新日期。版本取插件 `package.json` 的 `version`。
+
+9. **提交到插件市场索引**
+
+    1. 向索引仓 `awesome-dsh-plugin/awesome-dsh-plugin` 提一个 PR，**只新增一个 YAML 文件**，路径 `data/plugins/<owner>__<repo>--plugins-<插件名>.yml`。
+    2. 字段按以下规则填写：
+
+       ```yaml
+       url: https://github.com/zongmanqiu/dsh-plugins/tree/main/plugins/<插件名>
+       name: zongmanqiu/dsh-plugins#<插件名>
+       category: ui
+       description:
+         en: 'One-line description ending with a period.'
+         zh: '一句话描述，以句号结尾。'
+       ```
+
+       - monorepo 子包：`url` 指向子目录，`name` 用 `owner/repo#<插件名>`，文件名的 slug 带子目录路径。
+       - `category` 从官方列表选择，`ui` 适用于界面增强类。
+       - `description.en` 必填、单行、句号结尾；`description.zh` 可省略，维护者会补。
+       - 描述必须与代码一致，不夸大。
+       - 不要写注释；描述中含 `: ` 时必须加引号。
+
+    3. 没有上游写权限时，先 fork 索引仓到自己账号，在 fork 上建分支并推送。fork 只是投稿工作副本，PR 合并后可删除，不影响本仓库和市场条目。
+    4. 本地预检（在索引仓克隆目录执行；Windows 下用 `npm.cmd`）：
+
+       ```sh
+       npm ci && node scripts/generate-readme.mjs
+       ```
+
+       退出码为 0 再提 PR。索引仓的 README 由 YAML 生成，不要手工编辑。
+    5. 一个 PR 最多 3 条条目。
+    6. PR 合并后网站自动重建，用户即可在市场搜到插件。
+    7. 若维护者打上 `held: author`：把修改推到同一分支，再留一条评论说明改了什么；标签不会自动消失，需要维护者重新评审。
+
+## 二、更新插件
+
+1. **修改内容**
+
+   改动仍在 `plugins/<插件名>/` 内进行，不改其他插件的条目。
+
+2. **更新版本与日期**
+
+   1. 提升 `package.json` 的 `version`。
+   2. 同步更新根目录 `README.md` 表格里的版本号和最后更新日期。
+
+3. **本地验证**
+
+   1. 重新安装或热重载，确认新版本生效。
+   2. 停用后能恢复宿主默认状态，确认没有残留。
+   3. 如改动了宽度/布局等关键机制，补充 `docs/DETAIL.md` 的验证记录。
+   4. 运行 `npm test` 与 `npm run compat`；若本次是针对 DSH 新版本的适配，按「DSH 升级适配」执行。
+
+4. **提交推送**
+
+   提交并推送到 GitHub `main`。
+
+5. **判断市场条目是否需要改**
+
+   1. 只修内部 bug、不改功能/描述/分类：无需动索引 YAML，市场会自动指向本仓库的最新代码。
+    2. 功能、描述、分类发生变化：修改对应 YAML 字段，按「新增插件」第 9 步的流程本地预检后提 PR；只改自己那一条，不要碰别人的条目。
+
+6. **处理评审反馈**
+
+   同上：推同分支 + 一条评论，等待重新评审，不反复催促。
+
+## 三、仓库与市场的关系
+
+- `zongmanqiu/dsh-plugins`：插件源码仓，用户安装插件的地址。发布插件本身只需要这个仓库。
+- `awesome-dsh-plugin/awesome-dsh-plugin`：市场索引仓，只保存一行 YAML 说明插件在哪、属于哪个分类、怎么描述。
+- `zongmanqiu/awesome-dsh-plugin`：投稿时创建的 fork 工作副本，非必需，合并后可删除；以后若要改索引条目需重新 fork 或取得写权限。
+
+## 四、DSH 升级适配
+
+1. **自动巡检**：`.github/workflows/dsh-compat.yml` 每日检查 npm 上 `@deepseek-ai/dsh` 的最高已发布版本（含预发布）。若高于 `.dsh-compat.json` 的 `verifiedDshVersion`，会下载对应版本的 `dsh-client-ui-conversation`、`dsh-client-ui-session-panel`、`dsh-tools` 包运行契约检查；内部接口变化时创建/更新 GitHub issue，接口未变则不打扰。
+2. **本地复核**：安装新 DSH 后运行 `npm test` 与 `npm run compat`。桌面版 DSH 的包位于 `app.asar` 内，需要用 DSH 自带的 Electron 可执行文件运行（设置 `ELECTRON_RUN_AS_NODE=1` 并继承 `DSH_INSTALL_DIR`）；npm 安装版或源码检出可直接通过 `--dsh <路径>` 或 `DSH_INSTALL_DIR` 指定安装目录。
+3. **适配**：根据 `npm run compat` 的失败项（缺失的 CSS 变量、DOM 标记、服务方法）查看 DSH 安装目录的 `docs/upgrade-guide/`，修改插件。访问内部接口时必须保留运行时探测或失败降级：不可用时撤下自身样式或局部功能，不能让宿主页面或整个插件报错。
+4. **真实验证**：在 `plugin_manager` 中重新组合/启用插件，确认 `list_bundles` 无 `incompatible-version`、对应插件行 `active`；手动验证核心功能；补充 `DETAIL.md` 验证记录并提升插件 `package.json` 的 `version` 与根 README 表格。
+5. **记录与发布**：把 `.dsh-compat.json` 的 `verifiedDshVersion` 更新为本次验证的 DSH 版本，提交推送，并关闭对应的上游巡检 issue。
+
+> 不要重新加入版本门槛：兼容性由运行时能力探测和本流程负责，而不是由 `engines.dsh` 阻止所有新版本。

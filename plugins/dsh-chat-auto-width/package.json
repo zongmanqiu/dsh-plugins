@@ -1,6 +1,6 @@
 {
   "name": "dsh-chat-auto-width",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "让 DSH 主会话内容列自动使用最大可用宽度：随窗口、侧栏和会话面板变化实时适配；纯前端 CSS，不注册服务、不加工具。",
   "keywords": [
     "dsh",
@@ -31,9 +31,6 @@
     "screenshots.json",
     "assets"
   ],
-  "engines": {
-    "dsh": "^0.3.0-rc.2"
-  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

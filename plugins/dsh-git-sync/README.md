@@ -37,6 +37,12 @@ GitHub / Gitee 会自动校验仓库为私有并拒绝公开仓库；其它托�
 
 推送时以本地为准覆盖远端；覆盖本地采用并集策略：只写入与本地不同的文件、只安装缺失或版本不同的插件，本地独有内容保留，令牌不从远端恢复。操作过程中设置页显示实时进度与结果提示。
 
+## 兼容性
+
+已验证环境：DSH `0.4.0-rc.1`（Windows 桌面版）。插件不声明 `engines.dsh` 或 DSH `peerDependencies`，DSH 正常升级不会仅因版本号变化被拒绝加载。
+
+Host 侧只硬依赖核心 `tools` 服务；Git 令牌、设置页 API 与配置编辑器所需的服务通过 `ctx.get` 按需获取，缺失时对应功能降级或给出明确错误，不影响插件其余工具注册。启动后的自动同步使用标准 `setTimeout` 并在卸载时清理，不依赖 DSH 的 timer 服务。若 DSH 的核心工具注册接口或可选服务接口发生变化，需要按仓库 [WORKFLOW.md](../../WORKFLOW.md) 的升级适配流程处理。
+
 ## 仓库地址
 
 - GitHub：https://github.com/zongmanqiu/dsh-plugins/tree/main/plugins/dsh-git-sync

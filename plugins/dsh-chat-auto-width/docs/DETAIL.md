@@ -59,8 +59,10 @@
 ## 范围和限制
 
 - 只匹配 `data-conversation-content[data-conversation-variant='main']`，嵌入会话（`embedded`）使用宿主原宽度。
-- 依赖 DSH 0.3.0-rc.2 的内部 CSS 变量与属性名（`--dsh-chat-content-width-resolved`、`--dsh-conversation-column-width`、`--dsh-conversation-viewport-width`、`--dsh-chat-end-reserve`、`--dsh-session-panel-reserve-room`、`data-session-panel-probe`）。DSH 升级后若这些名称或公式变化，需要重新适配。
-- 插件不修改 DSH 安装目录、不写 profile 文件、不占用网络端口。Client 入口在 `ctx.effect` 内注入单个 `<style data-plugin="dsh-chat-auto-width">`，停用或热重载时由清理函数移除。
+- 依赖 DSH 的内部 CSS 变量与属性名（`--dsh-chat-content-width-resolved`、`--dsh-conversation-column-width`、`--dsh-conversation-viewport-width`、`--dsh-chat-end-reserve`、`--dsh-session-panel-reserve-room`、`data-session-panel-probe`）。已在 0.4.0-rc.1 上核对；插件不声明 `engines.dsh`，版本号变化本身不会阻止加载。若未来宿主移除或改名这些接口，需要适配。
+- 运行时守卫：`client.js` 在注入样式后监听主会话容器（`data-conversation-content[data-conversation-variant='main']`），读取宿主发布的 `--dsh-conversation-column-width` 与 `--dsh-conversation-viewport-width`。二者都能算出非零长度时保持自动宽度；等待 3 帧仍不可用则移除自身样式并输出一次带插件名的警告，不把宿主布局改坏。宿主接口未变时守卫自动结束，不持续监听。
+- 仓库的 `scripts/dsh-compat.mjs` 与 `tests/chat-auto-width.test.mjs` 维护上述插件契约与守卫行为；升级适配流程见仓库根目录 `WORKFLOW.md`。
+- 插件不修改 DSH 安装目录、不写 profile 文件、不占用网络端口。Client 入口在 `ctx.effect` 内注入单个 `<style data-plugin="dsh-chat-auto-width">`，停用或热重载时由清理函数移除样式、观察器与未执行的帧回调。
 - 当前工作区配套的旧 `dsh-wide-chat` 继续保持禁用，两者不叠加。
 
 ## 验证记录
