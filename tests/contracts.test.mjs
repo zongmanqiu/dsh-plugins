@@ -115,6 +115,16 @@ test('both plugin manifests keep a lower bound that accepts future DSH versions'
   }
 })
 
+test('every plugin stays market-visible for the verified baseline and far-future DSH hosts', () => {
+  const verified = JSON.parse(readFileSync(join(pluginRoot, '..', '.dsh-compat.json'), 'utf8')).verifiedDshVersion
+  for (const dir of ['dsh-chat-auto-width', 'dsh-git-sync']) {
+    const manifest = JSON.parse(readFileSync(join(pluginRoot, dir, 'package.json'), 'utf8'))
+    for (const runtime of [verified, '99.0.0', '100.0.0-rc.1']) {
+      assert.deepEqual(checkVersionRequirement(manifest, runtime), [], `${dir} must stay searchable on DSH ${runtime}`)
+    }
+  }
+})
+
 test('each plugin README and DETAIL document states the manifest minimum DSH version', () => {
   for (const dir of ['dsh-chat-auto-width', 'dsh-git-sync']) {
     const manifest = JSON.parse(readFileSync(join(pluginRoot, dir, 'package.json'), 'utf8'))
