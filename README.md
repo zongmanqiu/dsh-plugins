@@ -18,4 +18,4 @@ DeepSeek Harness（DSH）社区插件合集。
 - 插件在 `engines.dsh` 中只声明最低支持版本（当前为 `>=0.4.0-rc.1`），不设上限、不用 `^`/`~`，也不再声明 DSH 的 `peerDependencies`。DSH 按 `includePrerelease: true` 匹配，因此后续正式版和预发布版都会被接受，不会仅因版本号变化被拒绝加载。
 - 兼容性同时决定市场可见性：`dshmarket` 默认会隐藏与当前宿主不兼容的插件；只设下限的声明可保证旧缓存中的要求在新 DSH 上仍然兼容，避免宿主升级后插件从搜索中消失。市场默认筛选下可被搜到是发布验收条件。
 - 插件按实际运行时接口能力工作：`dsh-chat-auto-width` 在内部宽度变量缺失时自动撤下样式，`dsh-git-sync` 对可选宿主服务按需探测并局部降级。
-- 内部接口的真实变化由 `npm test`、`npm run compat` 与每日上游巡检发现；完整开发规范与适配流程见 [开发指南（WORKFLOW.md）](WORKFLOW.md)。
+- 内部接口的真实变化由 `npm test`、`npm run compat` 与每日上游巡检发现；完整开发规范、升级适配与标准发版流程见 [开发指南（WORKFLOW.md）](WORKFLOW.md)。
