@@ -2,6 +2,29 @@ window.__ModuleLoader__.load({
   id: 'dsh-chat-auto-width',
   factory() {
     const PLUGIN_ID = 'dsh-chat-auto-width'
+    // The stylesheet targets DSH's internal width axis. These names are the
+    // contract checked by scripts/dsh-compat.mjs and by the upstream watch.
+    // If a future host removes them, fail safe: take down our stylesheet and
+    // leave the host layout untouched instead of forcing a broken width.
+    const CONVERSATION_SELECTOR = "[data-conversation-content][data-conversation-variant='main']"
+    const HOST_WIDTH_VARS = [
+      '--dsh-conversation-column-width',
+      '--dsh-conversation-viewport-width',
+    ]
+    const PROBE_ATTEMPTS = 3
+
+    function hostWidthAxisAvailable(element) {
+      try {
+        const computed = getComputedStyle(element)
+        return HOST_WIDTH_VARS.every((name) => {
+          const value = computed.getPropertyValue(name).trim()
+          return value !== '' && value !== '0px'
+        })
+      } catch {
+        return false
+      }
+    }
+
     const CSS = String.raw`
       /*
        * DSH 主会话自动最大宽度。
@@ -67,7 +90,58 @@ window.__ModuleLoader__.load({
           style.dataset.plugin = PLUGIN_ID
           style.textContent = CSS
           document.head.append(style)
-          return () => style.remove()
+
+          let settled = false
+          let attempts = 0
+          let frame = null
+          let observer = null
+
+          const stopMonitoring = () => {
+            if (observer) {
+              observer.disconnect()
+              observer = null
+            }
+            if (frame !== null) {
+              cancelAnimationFrame(frame)
+              frame = null
+            }
+          }
+
+          const inspect = () => {
+            frame = null
+            if (settled) return
+            const element = document.querySelector(CONVERSATION_SELECTOR)
+            if (!element) return
+            if (hostWidthAxisAvailable(element)) {
+              settled = true
+              stopMonitoring()
+              return
+            }
+            if (attempts < PROBE_ATTEMPTS) {
+              attempts += 1
+              schedule()
+              return
+            }
+            settled = true
+            stopMonitoring()
+            style.remove()
+            console.warn(`[${PLUGIN_ID}] DSH 的会话宽度变量（${HOST_WIDTH_VARS.join('、')}）不可用，已停用自动最大宽度样式并保留宿主原布局。请更新插件以适配新的 DSH 接口。`)
+          }
+
+          const schedule = () => {
+            if (settled || frame !== null) return
+            frame = requestAnimationFrame(inspect)
+          }
+
+          observer = new MutationObserver(() => schedule())
+          observer.observe(document.documentElement, { childList: true, subtree: true })
+          schedule()
+
+          return () => {
+            settled = true
+            stopMonitoring()
+            style.remove()
+          }
         }, 'dsh-chat-auto-width stylesheet')
       },
     }
