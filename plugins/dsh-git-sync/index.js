@@ -1,7 +1,7 @@
 import { Config, normalizeConfig } from './lib/config.js'
 import { resolveDshHome, resolveProfileDir } from './lib/profile.js'
 import { getToken, setToken } from './lib/credentials.js'
-import { scheduleBoot, shouldRunEveryDays, loadState, saveState } from './lib/schedule.js'
+import { checkIntervalMs, shouldRunEveryDays, loadState, saveState, startRepeatingChecks } from './lib/schedule.js'
 import { createService } from './lib/service.js'
 import { registerApi } from './lib/api.js'
 
@@ -43,10 +43,7 @@ export function apply(ctx, config) {
   })
 
   ctx.effect(() => {
-    let running = false
     const runOnce = async () => {
-      if (running) return
-      running = true
       let token = ''
       try {
         const current = configRef.current
@@ -60,12 +57,10 @@ export function apply(ctx, config) {
         const state = loadState(profileDir)
         const message = service.safeError(error, token)
         saveState(profileDir, { ...state, lastError: message, lastMessage: `${new Date().toLocaleString()} 同步失败：${message}` })
-      } finally {
-        running = false
       }
     }
-    return scheduleBoot(() => { void runOnce() }, 5000)
-  }, 'dsh-git-sync: startup')
+    return startRepeatingChecks(runOnce, () => checkIntervalMs(configRef.current.everyDays), { firstDelayMs: 5000 })
+  }, 'dsh-git-sync: periodic auto sync')
 
   registerApi(ctx, service, getToken)
 

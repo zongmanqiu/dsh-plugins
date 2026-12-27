@@ -30,11 +30,60 @@ export function shouldRunEveryDays(state, everyDays, now = new Date()) {
   return now.getTime() - last >= Math.max(1, Number(everyDays) || 1) * DAY_MS
 }
 
+/** Number of checks made per configured sync interval (three for one day). */
+export const CHECKS_PER_INTERVAL = 3
+
 /**
- * Delay the startup sync without depending on DSH's internal timer service.
- * The returned disposer is used by the plugin's effect cleanup.
+ * How often a running DSH process re-checks whether a sync is due. The actual
+ * upload still waits until the full everyDays interval has elapsed.
  */
-export function scheduleBoot(run, delayMs = 5000) {
-  const timer = setTimeout(run, delayMs)
-  return () => clearTimeout(timer)
+export function checkIntervalMs(everyDays) {
+  const days = Math.max(1, Number(everyDays) || 1)
+  return days * DAY_MS / CHECKS_PER_INTERVAL
+}
+
+/**
+ * Run task after firstDelayMs, then after each run settles wait intervalFor()
+ * before arming the next check. Runs never overlap; a failed run still arms the
+ * next check. The returned disposer cancels the pending timer and prevents any
+ * later check. Native timers are used, so no DSH timer service is required.
+ */
+export function startRepeatingChecks(task, intervalFor, {
+  firstDelayMs = 5000,
+  setTimeoutImpl = setTimeout,
+  clearTimeoutImpl = clearTimeout,
+} = {}) {
+  let timer = null
+  let stopped = false
+  let running = false
+
+  const schedule = (delay) => {
+    if (stopped || timer !== null) return
+    timer = setTimeoutImpl(() => {
+      timer = null
+      void tick()
+    }, delay)
+  }
+
+  const tick = async () => {
+    if (stopped || running) return
+    running = true
+    try {
+      await task()
+    } catch {
+      // The task records its own error; a failed check must not stop the loop.
+    } finally {
+      running = false
+    }
+    if (!stopped) schedule(intervalFor())
+  }
+
+  schedule(firstDelayMs)
+  return () => {
+    stopped = true
+    if (timer !== null) {
+      clearTimeoutImpl(timer)
+      timer = null
+    }
+  }
 }

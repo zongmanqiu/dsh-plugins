@@ -79,8 +79,8 @@ function loadSchemastery() {
 const Schema = loadSchemastery()
 
 export const Config = Schema ? Schema.object({
-  autoSync: Schema.boolean().role('switch').default(false).description('启用每 X 天自动同步'),
-  everyDays: Schema.number().default(1).description('自动同步间隔天数（1 至 30）'),
+  autoSync: Schema.boolean().role('switch').default(false).description('启用每 X 天自动同步（运行期间每 X/3 天检查一次）'),
+  everyDays: Schema.number().default(1).description('自动同步间隔天数（1 至 30）；运行期间按该间隔的 1/3 检查'),
   repoUrl: Schema.string().description('私有 Git 仓库 HTTPS 地址，不包含令牌'),
   syncSettings: Schema.boolean().role('switch').default(true).description('同步整个 settings.yaml'),
   syncPluginConfigs: Schema.boolean().role('switch').default(true).description('同步插件清单与独立配置文件'),

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Git repository sync",
-    "description": "Checks every X days and pushes DSH settings, plugins, and optional sessions to a private Git repository, with connection test, manual push, and snapshot-protected restore.",
+    "description": "Syncs every X days: checks every X/3 days while DSH is running and pushes DSH settings, plugins, and optional sessions to a private Git repository, with connection test, manual push, and snapshot-protected restore.",
     "detail": "docs/DETAIL.md"
   }
 }
