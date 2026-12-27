@@ -114,3 +114,16 @@ test('both plugin manifests keep a lower bound that accepts future DSH versions'
     }
   }
 })
+
+test('each plugin README and DETAIL document states the manifest minimum DSH version', () => {
+  for (const dir of ['dsh-chat-auto-width', 'dsh-git-sync']) {
+    const manifest = JSON.parse(readFileSync(join(pluginRoot, dir, 'package.json'), 'utf8'))
+    const range = manifest.engines?.dsh
+    assert.equal(typeof range, 'string', dir)
+    for (const [label, file] of [['README', 'README.md'], ['DETAIL', 'docs/DETAIL.md']]) {
+      const text = readFileSync(join(pluginRoot, dir, file), 'utf8')
+      assert.ok(text.includes('DSH 版本要求'), `${dir} ${label} must state DSH 版本要求`)
+      assert.ok(text.includes(range), `${dir} ${label} must include the declared range ${range}`)
+    }
+  }
+})

@@ -1,5 +1,7 @@
 # 聊天区自动最大宽度：设计与验证
 
+> **DSH 版本要求**：`>=0.4.0-rc.1`（仅下限，不设上限）。
+
 ## 目标
 
 旧 `dsh-wide-chat` 用一条全局 CSS 把 `--dsh-chat-content-width` 覆写成 `calc(100% - 32px) !important`。当前 DSH 的宽度轴已经改为：

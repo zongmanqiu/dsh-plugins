@@ -1,6 +1,17 @@
-# 工作流程
+# 开发指南（工作流程）
 
 本仓库是 DSH 插件的源码合集（monorepo）。日常只有两类操作：**新增插件**和**更新插件**。提交到插件市场索引是这两类操作各自的最后一步，不是发布插件本身的前提。
+
+## 零、硬性开发规则
+
+以下规则对每一次新增或修改插件都必须执行；与后文冲突时以本节为准。
+
+1. **版本要求只写最低支持版本（仅下限）**：`package.json` 的 `engines.dsh` 必须是形如 `>=0.4.0-rc.1` 的单一下限，数值取当前真实测试过的 DSH 版本并保留预发布后缀。不写上限、不用 `^`、`~`、`*`、`||`，也不写 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`（存在 `engines.dsh` 时 DSH 会忽略它们）。DSH 以 `includePrerelease: true` 匹配，只有下限的范围既能让用户看到版本要求，又不会在后续正式版/预发布版升级时被误拦。`npm run compat` 会拒绝不合规的声明。
+2. **不用版本号判断运行时兼容性，用能力探测**：优先使用公开扩展点。必须依赖 DSH 内部接口（CSS 变量、DOM 属性、服务键、插槽、事件等）时，把依赖登记到 `scripts/lib/contracts.mjs` 与测试中，并在运行时探测；接口不可用时必须安全降级（撤下自身样式、禁用局部功能并给出诊断），不能让宿主页面或整个插件报错。外部服务能通过 `ctx.get` 按需读取的，不要放进顶层 `inject` 硬依赖。
+3. **新增行为与兼容守卫必须有自动化测试**：在 `tests/` 使用 Node 内置测试运行器覆盖，先写失败测试再实现；不得只靠手工验证。内部接口契约变化时同步更新 `scripts/lib/contracts.mjs` 与对应测试。
+4. **提交前必须通过三项验证**：`npm test`；在真实 DSH 上的 `npm run compat`；在 `plugin_manager` 中重新组合后的真实加载与核心功能验证（`list_bundles` 无 `incompatible-version`、对应插件行 `active`、停用后无残留）。三项全部通过才可提交。
+5. **每次变更同步版本与记录**：提升插件 `package.json` 的 `version`，同步根 README 表格的版本与日期、插件 README/DETAIL 的兼容性说明与验证记录；真实 DSH 新版本验证后把 `.dsh-compat.json` 的 `verifiedDshVersion` 更新为该版本。插件 README 与 `docs/DETAIL.md` 必须明确写出 `DSH 版本要求：` 加与 `engines.dsh` 完全一致的范围（测试会检查）。
+6. **发布后在市场里复核**：市场显示的版本要求来自 GitHub 上的 `package.json`，会有缓存延迟；本地 `link:` 安装也会被市场视为开发模式而隐藏部分信息。复核方式和限制见第三节「市场展示注意」。
 
 ## 一、新增插件
 
@@ -52,6 +63,8 @@
    1. 用插件管理器从本地目录安装并启用，确认功能生效。
    2. 停用插件，确认宿主默认状态、把手、用户原有设置完整恢复。
    3. 检查无网络请求、无凭据读取、无安装目录/ profile 写入。
+   4. 运行 `npm test` 与 `npm run compat`（在真实 DSH 安装上；桌面版按第四节第 2 条运行），确认全部通过。
+   5. 在 `plugin_manager` 中重新组合后，确认 `list_bundles` 无 `incompatible-version`、对应插件行 `active`，再验证核心功能和停用清理。
 
 7. **提交推送**
 
@@ -118,7 +131,8 @@
 5. **判断市场条目是否需要改**
 
    1. 只修内部 bug、不改功能/描述/分类：无需动索引 YAML，市场会自动指向本仓库的最新代码。
-    2. 功能、描述、分类发生变化：修改对应 YAML 字段，按「新增插件」第 9 步的流程本地预检后提 PR；只改自己那一条，不要碰别人的条目。
+   2. 功能、描述、分类发生变化：修改对应 YAML 字段，按「新增插件」第 9 步的流程本地预检后提 PR；只改自己那一条，不要碰别人的条目。
+   3. 只改了 `engines.dsh` 或兼容性说明：不需要改索引 YAML，但市场对 GitHub 清单事实有缓存（见第三节），需等缓存过期或重新发现后复核显示。
 
 6. **处理评审反馈**
 
@@ -130,10 +144,19 @@
 - `awesome-dsh-plugin/awesome-dsh-plugin`：市场索引仓，只保存一行 YAML 说明插件在哪、属于哪个分类、怎么描述。
 - `zongmanqiu/awesome-dsh-plugin`：投稿时创建的 fork 工作副本，非必需，合并后可删除；以后若要改索引条目需重新 fork 或取得写权限。
 
+### 市场展示注意
+
+以 2026-12 的第三方市场 `dshmarket` 1.89.1 为例：
+
+- 发现/搜索卡片会显示插件在 `engines.dsh`（或 DSH peerDependencies）中声明的最低版本要求；但 GitHub 清单事实缓存 **24 小时**，推送新清单后不会立即刷新，需等缓存过期后重新打开市场。
+- 已安装列表里用 `link:` 或本地目录安装的插件会被标记为本地开发，并隐藏宿主版本要求；这是市场的有意行为。要查看 GitHub 发布版本的要求，应看发现/搜索卡片，或把插件改用 GitHub 来源安装。
+- 市场详情页加载插件自己的 README/DETAIL 文档；因此插件文档顶部必须固定写明 `DSH 版本要求：` 与 `engines.dsh` 一致的范围内，保证详情页能直接看到。
+- 官方内置插件页当前只在版本不兼容时展示 `要求 {range}`；兼容时只展示版本与日期，不展示下限，这属于宿主界面行为。
+
 ## 四、DSH 升级适配
 
 1. **自动巡检**：`.github/workflows/dsh-compat.yml` 每日检查 npm 上 `@deepseek-ai/dsh` 的最高已发布版本（含预发布）。若高于 `.dsh-compat.json` 的 `verifiedDshVersion`，会下载对应版本的 `dsh-client-ui-conversation`、`dsh-client-ui-session-panel`、`dsh-tools` 包运行契约检查；内部接口变化时创建/更新 GitHub issue，接口未变则不打扰。
-2. **本地复核**：安装新 DSH 后运行 `npm test` 与 `npm run compat`。桌面版 DSH 的包位于 `app.asar` 内，需要用 DSH 自带的 Electron 可执行文件运行（设置 `ELECTRON_RUN_AS_NODE=1` 并继承 `DSH_INSTALL_DIR`）；npm 安装版或源码检出可直接通过 `--dsh <路径>` 或 `DSH_INSTALL_DIR` 指定安装目录。
+2. **本地复核**：安装新 DSH 后运行 `npm test` 与 `npm run compat`。桌面版 DSH 的包位于 `app.asar` 内，需要用 DSH 自带的 Electron 可执行文件运行（设置 `ELECTRON_RUN_AS_NODE=1` 并继承 `DSH_INSTALL_DIR`）；npm 安装版或源码检出可直接通过 `--dsh <路径>` 或 `DSH_INSTALL_DIR` 指定安装目录。不要因为出现新版本就先改 `engines.dsh` 上限：下限仍表示已真实支持的最低版本，只有确认不再支持旧版本时才提高下限。
 3. **适配**：根据 `npm run compat` 的失败项（缺失的 CSS 变量、DOM 标记、服务方法）查看 DSH 安装目录的 `docs/upgrade-guide/`，修改插件。访问内部接口时必须保留运行时探测或失败降级：不可用时撤下自身样式或局部功能，不能让宿主页面或整个插件报错。
 4. **真实验证**：在 `plugin_manager` 中重新组合/启用插件，确认 `list_bundles` 无 `incompatible-version`、对应插件行 `active`；手动验证核心功能；补充 `DETAIL.md` 验证记录并提升插件 `package.json` 的 `version` 与根 README 表格。若本次适配提高了最低支持版本，同步更新 `engines.dsh` 下限（仍不设上限）。
 5. **记录与发布**：把 `.dsh-compat.json` 的 `verifiedDshVersion` 更新为本次验证的 DSH 版本，提交推送，并关闭对应的上游巡检 issue。
