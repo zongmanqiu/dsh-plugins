@@ -1,7 +1,7 @@
 {
   "name": "dsh-chat-auto-width",
-  "version": "1.1.1",
-  "description": "让 DSH 主会话内容列自动使用最大可用宽度：随窗口、侧栏和会话面板变化实时适配；纯前端 CSS，不注册服务、不加工具。",
+  "version": "1.2.0",
+  "description": "让 DSH 主会话内容列自动使用最大可用宽度并保留左侧会话目录跳转：随窗口、侧栏和会话面板变化实时适配；纯前端 CSS，不注册服务、不加工具。",
   "keywords": [
     "dsh",
     "dsh-plugin",

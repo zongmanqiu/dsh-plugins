@@ -14,6 +14,7 @@ import {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const PACKAGES = {
   conversation: '@deepseek-ai/dsh-client-ui-conversation',
+  chat: '@deepseek-ai/dsh-client-ui-chat',
   sessionPanel: '@deepseek-ai/dsh-client-ui-session-panel',
   tools: '@deepseek-ai/dsh-tools',
 }

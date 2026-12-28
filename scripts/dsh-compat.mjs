@@ -48,6 +48,7 @@ export async function runCompatCheck({ dshDir, pluginsRoot = join(repoRoot, 'plu
   const scopeRoot = dirname(dshDir)
   const contracts = checkHostContracts({
     conversation: join(scopeRoot, 'dsh-client-ui-conversation'),
+    chat: join(scopeRoot, 'dsh-client-ui-chat'),
     sessionPanel: join(scopeRoot, 'dsh-client-ui-session-panel'),
     tools: join(scopeRoot, 'dsh-tools'),
   })

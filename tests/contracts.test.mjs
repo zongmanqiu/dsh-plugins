@@ -18,6 +18,7 @@ function completeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'dsh-contract-'))
   const dirs = {
     conversation: join(root, 'conversation'),
+    chat: join(root, 'chat'),
     sessionPanel: join(root, 'session-panel'),
     tools: join(root, 'tools'),
   }
@@ -27,6 +28,8 @@ function completeFixture() {
     'data-conversation-content data-conversation-variant\n')
   writeFixture(dirs.conversation, 'src/client/skeleton/ConversationWidthControls.tsx',
     'data-width-handle\n')
+  writeFixture(dirs.chat, 'src/client/chat/TurnNavigator.module.css',
+    'width: max(0px, calc((100% - var(--dsh-chat-content-width, 100%)) / 2));\n@container (width < 74px) {\n  .frame {\n    display: none;\n  }\n}\n')
   writeFixture(dirs.sessionPanel, 'src/client/SessionPanel.tsx', 'data-session-panel-probe\n')
   writeFixture(dirs.sessionPanel, 'src/client/SessionPanel.module.css', '--dsh-session-panel-reserve-room\n')
   writeFixture(dirs.tools, 'src/index.ts', "tools: ToolsService\nsuper(ctx, 'tools')\nregister(tool: ToolDefinition): () => void\n")
@@ -60,6 +63,18 @@ test('a missing DOM hook is reported', (t) => {
   const result = checkHostContracts(dirs)
   assert.equal(result.ok, false)
   assert.equal(result.checks.find(check => check.id === 'session-panel-dom').ok, false)
+})
+
+test('a changed turn navigator visibility threshold is reported', (t) => {
+  const { root, dirs } = completeFixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFixture(dirs.chat, 'src/client/chat/TurnNavigator.module.css',
+    'width: max(0px, calc((100% - var(--dsh-chat-content-width, 100%)) / 2));\n')
+  const result = checkHostContracts(dirs)
+  assert.equal(result.ok, false)
+  const check = result.checks.find(item => item.id === 'turn-navigator')
+  assert.equal(check.ok, false)
+  assert.deepEqual(check.missing, ['@container (width < 74px)'])
 })
 
 test('the tools service marker and register signature are both required', (t) => {

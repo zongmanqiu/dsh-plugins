@@ -12,6 +12,18 @@ window.__ModuleLoader__.load({
       '--dsh-conversation-viewport-width',
     ]
     const PROBE_ATTEMPTS = 3
+    // DSH's TurnNavigator rail (the clickable turn index on the left) is hidden
+    // once the gutter on either side of the content column drops below 74px
+    // (see TurnNavigator.module.css's @container rule for the main variant).
+    // Keep 80px per side so the rail stays available while the transcript still
+    // takes the remaining maximum width.
+    const SIDE_GUTTER_PX = 80
+    const WIDTH_RESERVE_PX = SIDE_GUTTER_PX * 2
+    // The host panel-dock probe already reserves 32px of clearance beyond the
+    // panel's own width; add the rest of the 80px rail gutter so docking the
+    // session panel cannot push the rail below its 74px visibility threshold on
+    // medium-width windows.
+    const PANEL_DOCK_EXTRA_PX = SIDE_GUTTER_PX - 32
 
     function hostWidthAxisAvailable(element) {
       try {
@@ -33,14 +45,16 @@ window.__ModuleLoader__.load({
        *    宽度把手下的所有派生值保持一致。窗口或侧栏变化时，宿主更新的
        *    --dsh-conversation-column-width / --dsh-conversation-viewport-width
        *    会直接驱动这里，无需 JS 监听。
-       * 2. 不预留会话面板时，内容占据中心栏减去左右各 16px 后的全部宽度。
-       *    会话面板停靠并设置 --dsh-chat-end-reserve 时，从右侧可用空间中
-       *    让出该预留值。
+       * 2. 不预留会话面板时，内容占据中心栏减去左右各 80px 后的全部宽度。
+       *    这 80px 的侧边留白让宿主左侧的可点击会话目录（TurnNavigator）
+       *    保持可见：单侧留白低于 74px 时宿主会隐藏它。会话面板停靠并设置
+       *    --dsh-chat-end-reserve 时，从右侧可用空间中让出该预留值。
        * 3. 自动宽度在拖拽时不应表现成可拖动却拖不动：隐藏宿主的拖拽把手。
        * 4. 自动拉满后，宿主的探测会以为会话面板没有位置，导致关闭面板后
        *    再也无法停靠。这里让探测按“把内容收窄到最小 640px 后是否能容纳
        *    面板”来判断；窗口足够宽时点击面板按钮可正常停靠，停靠后由
-       *    上面的 --dsh-chat-end-reserve 自动让出 348px。
+       *    上面的 --dsh-chat-end-reserve 自动让出 348px，并额外保留 48px
+       *    余量避免停靠后左侧目录轨道被压到 74px 以下。
        * 5. 会话面板入场/退场时，宿主会过渡 padding。宽度也以相同时间和
        *    曲线过渡，避免内容在过渡期间短暂溢出。
        */
@@ -48,8 +62,8 @@ window.__ModuleLoader__.load({
         --dsh-chat-content-width-resolved: max(
           640px,
           min(
-            calc(var(--dsh-conversation-column-width, 0px) - 32px),
-            calc(var(--dsh-conversation-viewport-width, 0px) - 32px - var(--dsh-chat-end-reserve, 0px))
+            calc(var(--dsh-conversation-column-width, 0px) - ${WIDTH_RESERVE_PX}px),
+            calc(var(--dsh-conversation-viewport-width, 0px) - ${WIDTH_RESERVE_PX}px - var(--dsh-chat-end-reserve, 0px))
           )
         ) !important;
       }
@@ -67,6 +81,7 @@ window.__ModuleLoader__.load({
               - 640px
               - var(--dsh-composer-side-clearance, 16px)
               - 16px
+              - ${PANEL_DOCK_EXTRA_PX}px
               - var(--panel-clear, 40px)
               - var(--panel-edge, 8px)
               - var(--panel-min-width, 300px)

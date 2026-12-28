@@ -161,6 +161,22 @@ test('injects the stylesheet and keeps it when the host exposes width variables'
   assert.equal(harness.warnings.length, 0)
 })
 
+test('reserves enough gutter on each side for the DSH turn navigator to remain visible', () => {
+  const harness = createHarness()
+  const css = harness.styles[0].textContent
+  const column = css.match(/calc\(var\(--dsh-conversation-column-width, 0px\)\s*-\s*(\d+)px\)/)
+  const viewport = css.match(/calc\(var\(--dsh-conversation-viewport-width, 0px\)\s*-\s*(\d+)px\s*-\s*var\(--dsh-chat-end-reserve, 0px\)\)/)
+  assert.ok(column, 'column width reserve was not found')
+  assert.ok(viewport, 'viewport width reserve was not found')
+  const reserved = Number(column[1])
+  assert.equal(Number(viewport[1]), reserved)
+  assert.ok(reserved / 2 >= 74, `per-side gutter must stay at least 74px (DSH hides the rail below that), got ${reserved / 2}px`)
+
+  const probe = css.match(/- var\(--dsh-composer-side-clearance, 16px\)\s*-\s*16px\s*-\s*(\d+)px\s*-\s*var\(--panel-clear, 40px\)/)
+  assert.ok(probe, 'panel probe rail reserve was not found')
+  assert.ok(Number(probe[1]) >= 42, `panel probe must add enough reserve to keep the rail visible while docked, got ${probe[1]}px`)
+})
+
 test('removes its stylesheet and warns once when the host width variables are missing', () => {
   const harness = createHarness()
   const observer = harness.observers.at(-1)

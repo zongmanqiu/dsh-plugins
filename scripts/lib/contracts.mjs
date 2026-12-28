@@ -32,6 +32,15 @@ export const CONTRACT_CHECKS = [
     tokens: ['data-width-handle'],
   },
   {
+    id: 'turn-navigator',
+    packageDir: 'chat',
+    file: 'src/client/chat/TurnNavigator.module.css',
+    tokens: [
+      'width: max(0px, calc((100% - var(--dsh-chat-content-width, 100%)) / 2));',
+      '@container (width < 74px)',
+    ],
+  },
+  {
     id: 'session-panel-dom',
     packageDir: 'sessionPanel',
     file: 'src/client/SessionPanel.tsx',
@@ -53,7 +62,7 @@ export const CONTRACT_CHECKS = [
 
 /**
  * Check the host source markers for the internal APIs used by the plugins.
- * @param {{ conversation: string, sessionPanel: string, tools: string }} dirs Package roots.
+ * @param {{ conversation: string, chat: string, sessionPanel: string, tools: string }} dirs Package roots.
  */
 export function checkHostContracts(dirs) {
   const checks = CONTRACT_CHECKS.map((check) => {
