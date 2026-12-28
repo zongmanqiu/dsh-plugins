@@ -1,5 +1,5 @@
 {
   "verifiedDshVersion": "0.4.0-rc.1",
-  "updatedAt": "2026-12-27",
-  "notes": "两个插件已在此版本的 DSH 上完成真实加载验证；engines.dsh 仅声明最低版本下限（不设上限），内部 API 由 scripts/dsh-compat.mjs 与定时巡检检查。"
+  "updatedAt": "2026-12-29",
+  "notes": "三个插件已在此版本的 DSH 上完成真实加载验证；engines.dsh 仅声明最低版本下限（不设上限），内部 API 由 scripts/dsh-compat.mjs 与定时巡检检查。"
 }

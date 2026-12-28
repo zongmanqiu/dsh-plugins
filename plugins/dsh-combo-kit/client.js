@@ -1,0 +1,1872 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-combo-kit',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback, useRef, useSyncExternalStore } = React
+    const PLUGIN_ID = 'dsh-combo-kit'
+    const SOUND_OPTIONS = ['off', 'soft', 'chime', 'bell', 'urgent']
+    const SOUND_LABELS = { off: '关闭', soft: '柔和', chime: '轻快', bell: '清脆', urgent: '急促' }
+    const SOUND_DEFAULTS = { notifySoundDone: 'chime', notifySoundFailed: 'urgent', notifySoundAttention: 'bell' }
+    const SOUND_FIELDS = { done: 'notifySoundDone', failed: 'notifySoundFailed', attention: 'notifySoundAttention' }
+    const SOUND_VOLUME_RANGE = { min: 50, max: 200, default: 100 }
+    const TITLEBAR_ATTR = 'data-dsh-combo-kit-titlebar-restart'
+    const RESTART_ENV_URL = '/plugins/dsh-combo-kit/environment'
+    const RESTART_URL = '/plugins/dsh-combo-kit/restart'
+    const CONFIG_URL = (() => {
+      try {
+        return new URL('dsh-combo-kit/api/config', new URL('.', document.baseURI)).pathname
+      } catch {
+        return '/dsh-combo-kit/api/config'
+      }
+    })()
+
+    function readRef(ref, fallback) {
+      try {
+        const value = ref !== null && typeof ref === 'object' && typeof ref.get === 'function' ? ref.get() : ref
+        return value === undefined || value === null ? fallback : value
+      } catch {
+        return fallback
+      }
+    }
+
+    function useSynced(ref, fallback) {
+      const get = () => readRef(ref, fallback)
+      const subscribe = (listener) => {
+        if (ref === null || typeof ref !== 'object' || typeof ref.subscribe !== 'function') return () => {}
+        const dispose = ref.subscribe(listener)
+        return typeof dispose === 'function' ? dispose : () => {}
+      }
+      return useSyncExternalStore(subscribe, get, get)
+    }
+
+    function statusEntries(snapshot) {
+      if (snapshot === null || snapshot === undefined) return []
+      if (snapshot instanceof Map) return [...snapshot.entries()]
+      if (typeof snapshot[Symbol.iterator] === 'function') {
+        try { return [...snapshot] } catch {}
+      }
+      if (typeof snapshot === 'object') return Object.entries(snapshot)
+      return []
+    }
+
+    function pendingKey(status) {
+      const pending = status?.pendingInteraction
+      if (!pending) return null
+      return String(pending.key ?? pending.kind ?? 'pending')
+    }
+
+    /**
+     * Pure state machine for scenario sounds. A null state establishes a baseline with no sounds.
+     * Returns the events for one snapshot transition and the state to use for the next one.
+     */
+    function computeSoundTransitions(state, snapshot) {
+      const initial = state === null || state === undefined || typeof state.sessions !== 'object'
+      const previous = initial ? null : state.sessions
+      const sessions = {}
+      const events = []
+      for (const [sessionId, value] of statusEntries(snapshot)) {
+        const status = value ?? {}
+        const next = {
+          attentionKey: pendingKey(status),
+          unread: Boolean(status.completionUnread),
+          failed: Boolean(status.completionFailed),
+        }
+        sessions[sessionId] = next
+        if (initial) continue
+        const before = previous[sessionId] ?? { attentionKey: null, unread: false, failed: false }
+        let event = null
+        if (next.attentionKey !== null && next.attentionKey !== before.attentionKey) event = 'attention'
+        else if (next.unread && !before.unread) event = next.failed ? 'failed' : 'done'
+        if (event !== null) events.push({ kind: event, sessionId })
+      }
+      return { state: { sessions }, events }
+    }
+
+    // Raised ~2.5x from the original 0.05–0.07 peak so 100% is clearly audible;
+    // 200% still peaks around 0.35, well below clipping.
+    const SOUND_CUES = {
+      soft: [
+        { freq: 523.25, at: 0, dur: 0.18, type: 'sine', volume: 0.15 },
+        { freq: 659.25, at: 0.16, dur: 0.24, type: 'sine', volume: 0.15 },
+      ],
+      chime: [
+        { freq: 783.99, at: 0, dur: 0.12, type: 'triangle', volume: 0.125 },
+        { freq: 987.77, at: 0.13, dur: 0.12, type: 'triangle', volume: 0.125 },
+        { freq: 1318.51, at: 0.26, dur: 0.22, type: 'triangle', volume: 0.15 },
+      ],
+      bell: [
+        { freq: 1567.98, at: 0, dur: 0.32, type: 'sine', volume: 0.15 },
+        { freq: 2093, at: 0, dur: 0.12, type: 'sine', volume: 0.05 },
+      ],
+      urgent: [
+        { freq: 880, at: 0, dur: 0.07, type: 'triangle', volume: 0.15 },
+        { freq: 880, at: 0.1, dur: 0.07, type: 'triangle', volume: 0.15 },
+        { freq: 880, at: 0.2, dur: 0.07, type: 'triangle', volume: 0.15 },
+        { freq: 1174.66, at: 0.31, dur: 0.16, type: 'triangle', volume: 0.175 },
+      ],
+    }
+
+    function soundVolumeMultiplier(value) {
+      const numeric = Number(value)
+      const percent = Number.isFinite(numeric) ? numeric : SOUND_VOLUME_RANGE.default
+      return Math.min(SOUND_VOLUME_RANGE.max, Math.max(SOUND_VOLUME_RANGE.min, percent)) / 100
+    }
+
+    function createSoundPlayer(getVolume) {
+      let audio = null
+      let parkTimer = null
+      let disposed = false
+      const AudioCtor = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : undefined
+      const ensureAudio = () => {
+        if (disposed || audio || typeof AudioCtor !== 'function') return audio
+        try {
+          audio = new AudioCtor()
+        } catch {
+          audio = null
+        }
+        return audio
+      }
+      const gesture = () => {
+        const current = ensureAudio()
+        if (current && current.state === 'suspended') {
+          try { void current.resume().catch(() => {}) } catch {}
+        }
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pointerdown', gesture, { capture: true, passive: true })
+        window.addEventListener('keydown', gesture, { capture: true, passive: true })
+      }
+      const play = (choice) => {
+        const cue = SOUND_CUES[choice]
+        if (!cue || disposed) return
+        const current = ensureAudio()
+        if (!current) return
+        const multiplier = soundVolumeMultiplier(typeof getVolume === 'function' ? getVolume() : getVolume)
+        try {
+          if (current.state === 'suspended') void current.resume().catch(() => {})
+          const origin = current.currentTime + 0.02
+          let end = origin
+          for (const note of cue) {
+            const at = origin + note.at
+            const until = at + note.dur
+            end = Math.max(end, until)
+            const oscillator = current.createOscillator()
+            const gain = current.createGain()
+            oscillator.type = note.type || 'sine'
+            oscillator.frequency.setValueAtTime(note.freq, at)
+            gain.gain.setValueAtTime(0.0001, at)
+            gain.gain.exponentialRampToValueAtTime(Math.min(0.9, Math.max(0.0002, (note.volume ?? 0.15) * multiplier)), at + 0.015)
+            gain.gain.exponentialRampToValueAtTime(0.0001, until)
+            oscillator.connect(gain)
+            gain.connect(current.destination)
+            oscillator.start(at)
+            oscillator.stop(until + 0.02)
+          }
+          if (parkTimer) clearTimeout(parkTimer)
+          parkTimer = setTimeout(() => {
+            parkTimer = null
+            if (!disposed && audio && audio.state === 'running') {
+              try { void audio.suspend().catch(() => {}) } catch {}
+            }
+          }, Math.max(250, (end - current.currentTime + 0.35) * 1000))
+        } catch {}
+      }
+      return {
+        play,
+        dispose() {
+          disposed = true
+          if (parkTimer) clearTimeout(parkTimer)
+          parkTimer = null
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('pointerdown', gesture, { capture: true })
+            window.removeEventListener('keydown', gesture, { capture: true })
+          }
+          if (audio) {
+            try { void audio.close?.().catch?.(() => {}) } catch {}
+            audio = null
+          }
+        },
+      }
+    }
+
+    function startNotifySound(ctx, config) {
+      let statusStore
+      try {
+        statusStore = ctx.uiSession?.sessionStatus ?? ctx.get?.('uiSession:sessionStatus')
+      } catch {
+        statusStore = undefined
+      }
+      if (!statusStore || typeof statusStore.subscribe !== 'function' || typeof statusStore.getSnapshot !== 'function') {
+        console.warn(`[${PLUGIN_ID}] uiSession:sessionStatus is unavailable; scenario sounds are disabled.`)
+        return () => {}
+      }
+      const player = createSoundPlayer(() => readRef(config?.notifyVolume, SOUND_VOLUME_RANGE.default))
+      let state = null
+      let active = true
+      const filteredSnapshot = () => {
+        let rows
+        try { rows = ctx.sessions?.list?.getSnapshot()?.byId } catch { rows = undefined }
+        const result = new Map()
+        for (const [sessionId, status] of statusEntries(statusStore.getSnapshot())) {
+          if (rows?.[sessionId]?.origin === 'subagent') continue
+          result.set(sessionId, status)
+        }
+        return result
+      }
+      const onStatus = () => {
+        if (!active) return
+        const result = computeSoundTransitions(state, filteredSnapshot())
+        state = result.state
+        for (const event of result.events) {
+          const field = SOUND_FIELDS[event.kind]
+          const fallback = SOUND_DEFAULTS[field]
+          const configured = readRef(config?.[field], fallback)
+          const choice = SOUND_OPTIONS.includes(configured) ? configured : 'off'
+          if (choice !== 'off') player.play(choice)
+        }
+      }
+      let unsubscribe
+      try {
+        unsubscribe = statusStore.subscribe(onStatus)
+      } catch {
+        player.dispose()
+        return () => {}
+      }
+      onStatus()
+      return () => {
+        active = false
+        try { unsubscribe?.() } catch {}
+        player.dispose()
+      }
+    }
+
+    const AUTO_WIDTH_SELECTOR = "[data-conversation-content][data-conversation-variant='main']"
+    const AUTO_WIDTH_HOST_VARS = ['--dsh-conversation-column-width', '--dsh-conversation-viewport-width']
+    const AUTO_WIDTH_SIDE_GUTTER_PX = 80
+    const AUTO_WIDTH_RESERVE_PX = AUTO_WIDTH_SIDE_GUTTER_PX * 2
+    const AUTO_WIDTH_PANEL_EXTRA_PX = AUTO_WIDTH_SIDE_GUTTER_PX - 32
+    const AUTO_WIDTH_PROBE_ATTEMPTS = 3
+    const AUTO_WIDTH_STYLE_ATTR = `${PLUGIN_ID}-auto-width`
+
+    function autoWidthCss() {
+      return String.raw`
+        [data-conversation-content][data-conversation-variant='main'] {
+          --dsh-chat-content-width-resolved: max(
+            640px,
+            min(
+              calc(var(--dsh-conversation-column-width, 0px) - ${AUTO_WIDTH_RESERVE_PX}px),
+              calc(var(--dsh-conversation-viewport-width, 0px) - ${AUTO_WIDTH_RESERVE_PX}px - var(--dsh-chat-end-reserve, 0px))
+            )
+          ) !important;
+        }
+
+        [data-conversation-content][data-conversation-variant='main'] [data-width-handle] {
+          display: none !important;
+        }
+
+        [data-conversation-content][data-conversation-variant='main'] [data-session-panel-probe] {
+          --dsh-session-panel-reserve-room: clamp(
+            0px,
+            calc(
+              (
+                round(nearest, 100cqw, 1px)
+                - 640px
+                - var(--dsh-composer-side-clearance, 16px)
+                - 16px
+                - ${AUTO_WIDTH_PANEL_EXTRA_PX}px
+                - var(--panel-clear, 40px)
+                - var(--panel-edge, 8px)
+                - var(--panel-min-width, 300px)
+              ) * 10000000 + 1px
+            ),
+            1px
+          ) !important;
+        }
+
+        [data-conversation-content][data-conversation-variant='main']:has([data-session-panel-moving]) {
+          transition: --dsh-chat-content-width-resolved 160ms cubic-bezier(0.4, 0, 0.2, 1);
+        }
+      `
+    }
+
+    function hostWidthAxisAvailable(element) {
+      try {
+        const computed = getComputedStyle(element)
+        return AUTO_WIDTH_HOST_VARS.every((name) => {
+          const value = computed.getPropertyValue(name).trim()
+          return value !== '' && value !== '0px'
+        })
+      } catch {
+        return false
+      }
+    }
+
+    function startAutoWidth() {
+      const style = document.createElement('style')
+      style.dataset.plugin = AUTO_WIDTH_STYLE_ATTR
+      style.textContent = autoWidthCss()
+      document.head.append(style)
+      let finished = false
+      let attempts = 0
+      let frame = null
+      let observer = null
+      const stopMonitoring = () => {
+        if (observer) {
+          observer.disconnect()
+          observer = null
+        }
+        if (frame !== null) {
+          cancelAnimationFrame(frame)
+          frame = null
+        }
+      }
+      const inspect = () => {
+        frame = null
+        if (finished) return
+        const element = document.querySelector(AUTO_WIDTH_SELECTOR)
+        if (!element) return
+        if (hostWidthAxisAvailable(element)) {
+          finished = true
+          stopMonitoring()
+          return
+        }
+        if (attempts < AUTO_WIDTH_PROBE_ATTEMPTS) {
+          attempts += 1
+          schedule()
+          return
+        }
+        finished = true
+        stopMonitoring()
+        style.remove()
+        console.warn(`[${PLUGIN_ID}] DSH 的会话宽度变量（${AUTO_WIDTH_HOST_VARS.join('、')}）不可用，已停用自动最大宽度样式并保留宿主原布局。`)
+      }
+      const schedule = () => {
+        if (finished || frame !== null) return
+        frame = requestAnimationFrame(inspect)
+      }
+      observer = new MutationObserver(() => schedule())
+      observer.observe(document.documentElement, { childList: true, subtree: true })
+      schedule()
+      return () => {
+        finished = true
+        stopMonitoring()
+        style.remove()
+      }
+    }
+
+    function startRestartTitlebar() {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+      let disposed = false
+      let button = null
+      let attempts = 0
+      let retryTimer = null
+      let probeTimer = null
+      let revertTimer = null
+      let phase = 'idle'
+      const controller = new AbortController()
+      const setLabel = (text, hint) => {
+        if (!button) return
+        button.textContent = text
+        if (hint) button.setAttribute('aria-label', hint)
+        else button.removeAttribute('aria-label')
+      }
+      const clearRevert = () => {
+        if (revertTimer) clearTimeout(revertTimer)
+        revertTimer = null
+      }
+      const reset = () => {
+        clearRevert()
+        phase = 'idle'
+        if (button) {
+          button.disabled = false
+          button.removeAttribute('aria-busy')
+          setLabel('重启', '')
+        }
+      }
+      const fail = (message) => {
+        phase = 'failed'
+        if (!button) return
+        button.disabled = false
+        button.removeAttribute('aria-busy')
+        setLabel('重启失败', message || '重启失败')
+        clearRevert()
+        revertTimer = setTimeout(reset, 2500)
+      }
+      const send = async () => {
+        clearRevert()
+        phase = 'busy'
+        if (button) {
+          button.disabled = true
+          button.setAttribute('aria-busy', 'true')
+          setLabel('正在重启…', '正在重启 DeepSeek Harness')
+        }
+        try {
+          const response = await fetch(RESTART_URL, { method: 'POST', credentials: 'same-origin', signal: controller.signal })
+          if (response.status === 202) return
+          let message = `重启被拒绝（HTTP ${response.status}）`
+          try {
+            const body = await response.json()
+            if (body?.reason) message = restartFailureText(body)
+          } catch {}
+          if (!disposed) fail(message)
+        } catch {
+          if (!disposed) fail('重启请求未送达，请稍后重试')
+        }
+      }
+      const onClick = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (disposed || phase === 'busy') return
+        if (phase === 'failed') reset()
+        if (phase === 'confirm') {
+          void send()
+          return
+        }
+        phase = 'confirm'
+        if (button) {
+          button.disabled = false
+          setLabel('确认重启', '再次点击确认重启 DSH')
+          clearRevert()
+          revertTimer = setTimeout(reset, 4000)
+        }
+      }
+      const appendButton = (bar) => {
+        if (disposed || button) return
+        const existing = bar.querySelector(`[${TITLEBAR_ATTR}]`)
+        if (existing) {
+          button = existing
+          return
+        }
+        button = document.createElement('button')
+        button.type = 'button'
+        button.setAttribute('role', 'menuitem')
+        button.setAttribute(TITLEBAR_ATTR, '')
+        button.textContent = '重启'
+        button.addEventListener('pointerdown', (event) => event.preventDefault())
+        button.addEventListener('mousedown', (event) => event.preventDefault())
+        button.addEventListener('click', onClick)
+        bar.appendChild(button)
+      }
+      const tryMount = () => {
+        if (disposed || button) return
+        let bar = null
+        try {
+          bar = document.querySelector('[data-windows-menu]')?.shadowRoot?.querySelector('[role="menubar"]') ?? null
+        } catch {}
+        if (bar) {
+          appendButton(bar)
+          return
+        }
+        if (attempts < 5) {
+          attempts += 1
+          retryTimer = setTimeout(tryMount, [80, 200, 500, 1000, 1800][attempts - 1])
+        }
+      }
+      const onLoad = () => tryMount()
+      window.addEventListener('load', onLoad, { once: true })
+      const probe = async (attempt = 0) => {
+        if (disposed) return
+        try {
+          const response = await fetch(RESTART_ENV_URL, { credentials: 'same-origin', signal: controller.signal })
+          if (disposed) return
+          if (!response.ok) {
+            if (response.status === 404 && attempt < 8) {
+              probeTimer = setTimeout(() => { probeTimer = null; void probe(attempt + 1) }, 250)
+            }
+            return
+          }
+          const env = await response.json()
+          if (disposed) return
+          if (env?.supported !== true && !(env?.environment === 'desktop' && env?.platform === 'win32')) return
+          tryMount()
+        } catch {
+          if (!disposed && attempt < 8) {
+            probeTimer = setTimeout(() => { probeTimer = null; void probe(attempt + 1) }, 250)
+          }
+        }
+      }
+      void probe()
+      return () => {
+        disposed = true
+        clearRevert()
+        if (retryTimer) clearTimeout(retryTimer)
+        if (probeTimer) clearTimeout(probeTimer)
+        retryTimer = null
+        probeTimer = null
+        try { controller.abort() } catch {}
+        window.removeEventListener('load', onLoad)
+        if (button) {
+          button.removeEventListener('click', onClick)
+          try { button.remove() } catch {}
+          button = null
+        }
+        phase = 'idle'
+      }
+    }
+
+    function restartFailureText(body) {
+      if (body?.reason === 'busy') return '还有任务在运行，请结束后再重启'
+      if (body?.reason === 'installing') return '插件正在安装或卸载，请稍后再试'
+      if (body?.reason === 'cooldown') return '刚刚发起过重启，请稍后再试'
+      if (body?.reason === 'unauthorized' || body?.reason === 'forbidden' || body?.reason === 'rejected') return '平台鉴权未通过，无法重启'
+      if (body?.reason === 'disabled') return '重启功能已禁用'
+      if (body?.reason === 'unsupported-platform') return '当前平台不支持重启'
+      if (body?.reason === 'non-desktop') return '当前不是桌面应用环境'
+      if (body?.reason === 'exe-not-found') return '找不到 DSH 程序路径，无法重启'
+      return '重启失败，请稍后重试'
+    }
+
+    const UI = {
+      text: 'var(--dsw-alias-label-primary, inherit)',
+      muted: 'var(--dsw-alias-label-secondary, rgba(128,128,128,0.9))',
+      border: 'var(--dsw-alias-border-l3, rgba(128,128,128,0.18))',
+      accent: 'var(--dsw-alias-state-business-primary, #4b8bbe)',
+      danger: 'var(--dsw-alias-state-error-primary, #d93025)',
+      surface: 'var(--dsw-alias-bg-layer-2, #fff)',
+      elevation: 'var(--dsw-elevation-prominent, 0 8px 28px rgba(0,0,0,0.18))',
+      primaryFill: 'var(--dsw-alias-button-primary-fill, #141619)',
+      primaryText: 'var(--dsw-alias-label-primary-foreground, #fff)',
+    }
+    const HR_STYLE = { border: 0, borderTop: `1px solid ${UI.border}`, margin: '18px 0' }
+    const SELECT_STYLE = {
+      padding: '4px 8px',
+      borderRadius: 6,
+      border: `1px solid ${UI.border}`,
+      background: 'transparent',
+      color: UI.text,
+      fontSize: 12,
+    }
+    const SMALL_BUTTON_STYLE = {
+      padding: '4px 10px',
+      borderRadius: 6,
+      border: `1px solid ${UI.border}`,
+      background: 'transparent',
+      color: UI.text,
+      fontSize: 12,
+      cursor: 'pointer',
+    }
+
+    const SESSION_DELETE_API = '/api/dsh-session-delete-api'
+    const ATTACHMENT_HEADER = 'x-dsh-session-delete-attachments'
+    const ATTACHMENT_SCOPE = 'images-files-cache'
+    const TRASH_PANEL_ID = `${PLUGIN_ID}.trash`
+
+    function sessionDeletePath(path) {
+      try {
+        const dir = new URL('.', document.baseURI).pathname
+        const mount = dir === '/' ? '' : dir.replace(/\/$/, '')
+        return `${mount}${SESSION_DELETE_API}${path}`
+      } catch {
+        return `${SESSION_DELETE_API}${path}`
+      }
+    }
+
+    function sessionDeleteFailure(message, code, status) {
+      return Object.assign(new Error(message || '会话删除操作失败'), { code, status })
+    }
+
+    async function sessionDeleteRequest(path, options = {}) {
+      const method = options.method || 'GET'
+      const headers = {}
+      if (options.attachment) headers[ATTACHMENT_HEADER] = ATTACHMENT_SCOPE
+      let body
+      if (method !== 'GET') {
+        headers['content-type'] = 'application/json'
+        body = JSON.stringify(options.body ?? {})
+      }
+      let response
+      try {
+        response = await fetch(sessionDeletePath(path), { method, headers, body, credentials: 'same-origin' })
+      } catch (error) {
+        throw sessionDeleteFailure(`会话删除服务不可用：${error instanceof Error ? error.message : '网络错误'}`)
+      }
+      if (response.status === 401) throw sessionDeleteFailure('需要宿主的 Web 身份，请重新打开 DSH 页面', 'unauthenticated', 401)
+      if (response.status === 403) throw sessionDeleteFailure('非受信来源或无权访问', 'untrusted-origin', 403)
+      let payload
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (payload === null || typeof payload !== 'object') {
+        throw sessionDeleteFailure(`会话删除服务不可用（HTTP ${response.status}）`, 'channel-not-envelope', response.status)
+      }
+      if (payload.ok !== true) {
+        const failure = payload.error
+        throw sessionDeleteFailure(failure?.message || `会话删除操作失败（HTTP ${response.status}）`, failure?.code, response.status)
+      }
+      return payload.value
+    }
+
+    async function applySessionDelete(action, ids) {
+      const value = await sessionDeleteRequest('/apply', {
+        method: 'POST',
+        body: { action, ids },
+        attachment: action === 'purge',
+      })
+      if (!Array.isArray(value)) throw sessionDeleteFailure('会话删除服务返回格式异常')
+      const failure = value.find(outcome => outcome && outcome.ok === false)
+      if (failure) {
+        throw sessionDeleteFailure(failure.error?.message || '会话删除操作失败', failure.error?.code)
+      }
+      return value
+    }
+
+    function sessionDeleteError(error) {
+      const code = error?.code
+      if (code === 'sessiondelete/live') return '会话正在运行，请先停止后再移入回收站'
+      if (code === 'sessiondelete/not-found') return '会话或回收站条目不存在，可能已经被处理'
+      if (code === 'sessiondelete/trash-empty') return '回收站已经是空的'
+      if (code === 'sessiondelete/project-missing') return '原项目不存在，恢复会放入未分组'
+      if (error?.status === 404 || /HTTP 404/.test(error?.message || '')) return '会话删除服务当前不可用，请稍后再试'
+      return error instanceof Error && error.message ? error.message : '操作失败'
+    }
+
+    function formatDeletedAt(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return ''
+      try { return new Date(value).toLocaleString() } catch { return '' }
+    }
+
+    const BATCH_PICK_ATTR = 'data-dsh-combo-kit-batch-pick'
+    const LEADING_SLOT = 'sidebar.session.row.leading'
+    const ROW_ACTION_SLOT = 'sidebar.workspaces.session.row.action'
+    const UNGROUPED_PROJECT_DIR = '__dsh-combo-kit-ungrouped'
+    const BATCH_CSS_ATTR = `${PLUGIN_ID}-batch-pick`
+    const EMPTY_ROW_BY_ID = Object.freeze({})
+
+    function unescapeProjectKey(encoded) {
+      return String(encoded || '').replace(/~([0-9A-F]{4})/g, (_whole, hex) => String.fromCharCode(parseInt(hex, 16)))
+    }
+
+    /** Decode the upstream project key (`--E--tmp--...--`, `~XXXX` escapes) into a folder label. */
+    function projectLabel(projectDir) {
+      const bare = unescapeProjectKey(String(projectDir || '').replace(/^--/, '').replace(/--$/, ''))
+      return bare === '' || bare === '_no-cwd' ? '未记录项目' : bare
+    }
+
+    /** Group trash entries by their project folder, newest first within each group. */
+    function groupTrashRows(rows, mode = 'folder') {
+      if (!Array.isArray(rows) || rows.length === 0) return []
+      const ordered = [...rows].sort((a, b) => (Number(b?.deletedAt) || 0) - (Number(a?.deletedAt) || 0))
+      if (mode !== 'folder') {
+        return [{ key: '__flat__', label: '', ungrouped: false, rows: ordered }]
+      }
+      const groups = new Map()
+      for (const row of ordered) {
+        const key = row?.workspaceMissing || !row?.projectDir ? UNGROUPED_PROJECT_DIR : row.projectDir
+        const ungrouped = key === UNGROUPED_PROJECT_DIR
+        const label = ungrouped ? '未分组' : projectLabel(key)
+        if (!groups.has(key)) groups.set(key, { key, label, ungrouped, rows: [] })
+        groups.get(key).rows.push(row)
+      }
+      return [...groups.values()].sort((a, b) => {
+        if (a.ungrouped !== b.ungrouped) return a.ungrouped ? 1 : -1
+        return a.label.localeCompare(b.label, 'zh-Hans-CN', { numeric: true })
+      })
+    }
+
+    /** State for host-list multi-selection (normal click, Shift range, select all, partial failures). */
+    function createBatchSelectionScene() {
+      let state = { selecting: false, busy: false, picks: [], anchor: null }
+      const listeners = new Set()
+      const emit = () => { for (const listener of [...listeners]) { try { listener() } catch {} } }
+      const set = (next) => { state = next; emit() }
+      const same = (a, b) => a.selecting === b.selecting && a.busy === b.busy && a.anchor === b.anchor
+        && a.picks.length === b.picks.length && a.picks.every((item, index) => item.sessionId === b.picks[index].sessionId)
+      return {
+        get: () => state,
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+        setBusy(busy) { if (state.busy !== Boolean(busy)) set({ ...state, busy: Boolean(busy) }) },
+        enter(seed) {
+          if (state.selecting && (seed === undefined || state.anchor === seed.sessionId)) return
+          const picks = seed && !state.picks.some(item => item.sessionId === seed.sessionId)
+            ? [...state.picks, { sessionId: seed.sessionId, title: seed.title }]
+            : state.picks
+          set({ ...state, selecting: true, picks, anchor: seed ? seed.sessionId : state.anchor })
+        },
+        exit() {
+          const next = { selecting: false, busy: false, picks: [], anchor: null }
+          if (!same(state, next)) set(next)
+        },
+        toggle(item, visible = []) {
+          if (item.shift && Array.isArray(visible) && visible.length) {
+            const anchorId = state.anchor || item.sessionId
+            const from = visible.findIndex(entry => entry.sessionId === anchorId)
+            const to = visible.findIndex(entry => entry.sessionId === item.sessionId)
+            if (from >= 0 && to >= 0) {
+              const start = Math.min(from, to)
+              const end = Math.max(from, to)
+              const range = visible.slice(start, end + 1)
+              const rangeIds = new Set(range.map(entry => entry.sessionId))
+              const anchorSelected = state.picks.some(entry => entry.sessionId === anchorId)
+              const base = state.picks.filter(entry => !rangeIds.has(entry.sessionId))
+              const picks = anchorSelected
+                ? [...base, ...range.filter(entry => !base.some(pick => pick.sessionId === entry.sessionId))]
+                : base
+              set({ ...state, selecting: true, picks, anchor: anchorId })
+              return
+            }
+          }
+          const exists = state.picks.some(entry => entry.sessionId === item.sessionId)
+          const picks = exists
+            ? state.picks.filter(entry => entry.sessionId !== item.sessionId)
+            : [...state.picks, { sessionId: item.sessionId, title: item.title || '' }]
+          set({ ...state, selecting: true, picks, anchor: item.sessionId })
+        },
+        selectAll(items) {
+          const byId = new Map(state.picks.map(item => [item.sessionId, item]))
+          for (const item of items || []) {
+            if (!byId.has(item.sessionId)) byId.set(item.sessionId, { sessionId: item.sessionId, title: item.title || '' })
+          }
+          set({ ...state, selecting: true, picks: [...byId.values()] })
+        },
+        clear() { set({ ...state, selecting: true, picks: [], anchor: null }) },
+        removeSuccesses(ids) {
+          const done = new Set(ids || [])
+          set({ ...state, picks: state.picks.filter(item => !done.has(item.sessionId)) })
+        },
+        shrinkToFailures(ids) {
+          const failed = new Set(ids || [])
+          set({ ...state, picks: state.picks.filter(item => failed.has(item.sessionId)) })
+        },
+      }
+    }
+
+    function startSessionDelete(ctx) {
+      const menus = ctx.contextMenus ?? ctx.get?.('contextMenus')
+      const listeners = new Set()
+      let notice = null
+      let noticeTimer = null
+      const emitNotice = () => {
+        for (const listener of [...listeners]) {
+          try { listener() } catch {}
+        }
+      }
+      const subscribeNotice = (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      }
+      const getNotice = () => notice
+      function clearNotice() {
+        if (noticeTimer) clearTimeout(noticeTimer)
+        noticeTimer = null
+        if (notice !== null) {
+          notice = null
+          emitNotice()
+        }
+      }
+      function showNotice(value) {
+        if (noticeTimer) clearTimeout(noticeTimer)
+        noticeTimer = null
+        const current = { text: value.text, actionLabel: value.actionLabel, onAction: value.onAction }
+        notice = current
+        emitNotice()
+        if (value.durationMs) {
+          noticeTimer = setTimeout(() => {
+            if (notice === current) {
+              notice = null
+              noticeTimer = null
+              emitNotice()
+            }
+          }, value.durationMs)
+        }
+      }
+      function undoEntries(entries, failedCount = 0) {
+        if (!entries.length) return
+        const ids = entries.map(entry => entry.id)
+        const name = entries.length === 1 ? entries[0].title : `${entries.length} 条会话`
+        const prefix = failedCount > 0 ? `已移入 ${entries.length} 条，${failedCount} 条失败：` : '已移入回收站：'
+        showNotice({
+          text: `${prefix}${name}`,
+          actionLabel: '撤销',
+          durationMs: 6000,
+          onAction: async () => {
+            clearNotice()
+            try {
+              await applySessionDelete('restore', ids)
+              showNotice({ text: '已恢复', durationMs: 2200 })
+            } catch (error) {
+              console.warn(`[${PLUGIN_ID}] undo restore failed:`, error)
+              showNotice({ text: sessionDeleteError(error), durationMs: 5000 })
+            }
+          },
+        })
+      }
+
+      const scene = createBatchSelectionScene()
+      const useSelection = () => useSyncExternalStore(scene.subscribe, scene.get, scene.get)
+      const rowRegistry = new Map()
+      const registerRow = (sessionId, info) => {
+        const current = rowRegistry.get(sessionId)
+        if (current) {
+          current.title = info.title
+          current.live = info.live
+          current.owners += 1
+        } else {
+          rowRegistry.set(sessionId, { title: info.title, live: info.live, owners: 1 })
+        }
+      }
+      const updateRow = (sessionId, info) => {
+        const current = rowRegistry.get(sessionId)
+        if (current) {
+          current.title = info.title
+          current.live = info.live
+        }
+      }
+      const unregisterRow = (sessionId) => {
+        const current = rowRegistry.get(sessionId)
+        if (!current) return
+        current.owners -= 1
+        if (current.owners <= 0) rowRegistry.delete(sessionId)
+      }
+      const visiblePickItems = () => [...rowRegistry.entries()]
+        .filter(([, info]) => !info.live)
+        .map(([sessionId, info]) => ({ sessionId, title: info.title }))
+      const pickableRow = (sessionId) => {
+        const info = rowRegistry.get(sessionId)
+        return info && !info.live ? { sessionId, title: info.title } : undefined
+      }
+
+      async function deletePicks(picks) {
+        const items = Array.isArray(picks) ? picks.filter(item => item && item.sessionId) : []
+        if (!items.length || scene.get().busy) return
+        const ids = items.map(item => item.sessionId)
+        scene.setBusy(true)
+        try {
+          const outcomes = await applySessionDelete('delete', ids)
+          const entries = []
+          const failedIds = []
+          outcomes.forEach((outcome, index) => {
+            if (outcome && outcome.ok === false) {
+              failedIds.push(ids[index])
+              return
+            }
+            const value = outcome?.value
+            if (value && (value.id || value.entryId)) {
+              entries.push({ id: value.id ?? value.entryId, title: value.title || items[index].title || '会话' })
+            }
+          })
+          if (failedIds.length) scene.shrinkToFailures(failedIds)
+          else scene.removeSuccesses(ids)
+          if (entries.length) undoEntries(entries, failedIds.length)
+          else if (failedIds.length) showNotice({ text: sessionDeleteError(new Error('移入回收站失败')), durationMs: 5000 })
+        } catch (error) {
+          console.warn(`[${PLUGIN_ID}] move to trash failed:`, error)
+          showNotice({ text: sessionDeleteError(error), durationMs: 5000 })
+        } finally {
+          scene.setBusy(false)
+        }
+      }
+
+      function NoticeOverlay() {
+        const current = useSyncExternalStore(subscribeNotice, getNotice, getNotice)
+        const [busy, setBusy] = useState(false)
+        if (!current) return null
+        const runAction = async () => {
+          if (busy || typeof current.onAction !== 'function') return
+          setBusy(true)
+          try { await current.onAction() } catch (error) {
+            showNotice({ text: sessionDeleteError(error), durationMs: 5000 })
+          } finally {
+            setBusy(false)
+          }
+        }
+        return h('div', {
+          role: 'status',
+          style: {
+            position: 'fixed',
+            left: '50%',
+            bottom: 24,
+            transform: 'translateX(-50%)',
+            zIndex: 10000,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '10px 14px',
+            borderRadius: 8,
+            border: `1px solid ${UI.border}`,
+            background: UI.surface,
+            color: UI.text,
+            boxShadow: UI.elevation,
+            fontSize: 13,
+            maxWidth: '80vw',
+          },
+        },
+        h('span', null, current.text),
+        current.actionLabel && h('button', {
+          type: 'button',
+          disabled: busy,
+          onClick: () => { void runAction() },
+          style: {
+            padding: '4px 10px',
+            border: `1px solid ${UI.primaryFill}`,
+            borderRadius: 6,
+            background: UI.primaryFill,
+            color: UI.primaryText,
+            fontSize: 12,
+            cursor: busy ? 'wait' : 'pointer',
+          },
+        }, current.actionLabel))
+      }
+
+      function BatchPick({ sessionId, displayTitle, seat }) {
+        const store = ctx.sessions?.list
+        const subscribeRows = (listener) => {
+          if (store && typeof store.subscribe === 'function') {
+            const dispose = store.subscribe(listener)
+            return typeof dispose === 'function' ? dispose : () => {}
+          }
+          return () => {}
+        }
+        const getRows = () => {
+          try { return store?.getSnapshot?.()?.byId ?? EMPTY_ROW_BY_ID } catch { return EMPTY_ROW_BY_ID }
+        }
+        const byId = useSyncExternalStore(subscribeRows, getRows, getRows)
+        const row = byId?.[sessionId] || {}
+        const title = String(row.title || '').trim() || displayTitle || '会话'
+        const live = row.running === true
+        useEffect(() => {
+          registerRow(sessionId, { title, live })
+          return () => { unregisterRow(sessionId) }
+        }, [sessionId])
+        useEffect(() => {
+          updateRow(sessionId, { title, live })
+        }, [sessionId, title, live])
+        const selection = useSelection()
+        const shiftRef = useRef(false)
+        if (!selection.selecting) return null
+        const checked = selection.picks.some(item => item.sessionId === sessionId)
+        return h('span', {
+          [BATCH_PICK_ATTR]: '',
+          'data-seat': seat,
+          style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flexShrink: 0 },
+        },
+        h('input', {
+          type: 'checkbox',
+          checked,
+          disabled: live || selection.busy,
+          'aria-label': `选择会话 ${title}`,
+          title: live ? '会话正在运行，不能选择' : title,
+          onMouseDown: event => { shiftRef.current = Boolean(event.shiftKey) },
+          onClick: event => event.stopPropagation(),
+          onChange: () => { scene.toggle({ sessionId, title, shift: shiftRef.current }, visiblePickItems()) },
+          style: { margin: 0, cursor: live ? 'default' : 'pointer' },
+        }))
+      }
+
+      function BatchBar() {
+        const selection = useSelection()
+        const [expanded, setExpanded] = useState(false)
+        useEffect(() => {
+          if (!selection.selecting) return
+          const interactive = `button,a,input,select,textarea,[role="button"],[role="menuitem"],[role="menu"],[${BATCH_PICK_ATTR}]`
+          const registeredRowTarget = (event) => {
+            const target = event.target
+            if (!target || typeof target.closest !== 'function') return null
+            const row = target.closest('[data-row-key^="session:"]')
+            if (!row) return null
+            const key = row.getAttribute?.('data-row-key') || ''
+            if (!key.startsWith('session:')) return null
+            const sessionId = key.slice(8)
+            if (!sessionId || !rowRegistry.has(sessionId)) return null
+            if (target.closest(interactive)) return null
+            return sessionId
+          }
+          const handleMouseDown = (event) => {
+            if (!event.shiftKey) return
+            if (registeredRowTarget(event) === null) return
+            event.preventDefault()
+          }
+          const handleClick = (event) => {
+            const sessionId = registeredRowTarget(event)
+            if (sessionId === null) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.type === 'dblclick' || (event.type === 'click' && event.detail > 1)) return
+            const item = pickableRow(sessionId)
+            if (!item) return
+            scene.toggle({ ...item, shift: Boolean(event.shiftKey) }, visiblePickItems())
+          }
+          const isEditable = (target) => target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ''))
+          const handleKey = (event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              scene.exit()
+              return
+            }
+            if (isEditable(event.target)) return
+            if ((event.ctrlKey || event.metaKey) && (event.key === 'a' || event.key === 'A')) {
+              event.preventDefault()
+              scene.selectAll(visiblePickItems())
+              return
+            }
+            if ((event.key === 'Delete' || event.key === 'Backspace') && scene.get().picks.length) {
+              event.preventDefault()
+              void deletePicks(scene.get().picks)
+            }
+          }
+          document.addEventListener('mousedown', handleMouseDown, true)
+          document.addEventListener('click', handleClick, true)
+          document.addEventListener('dblclick', handleClick, true)
+          document.addEventListener('keydown', handleKey, true)
+          return () => {
+            document.removeEventListener('mousedown', handleMouseDown, true)
+            document.removeEventListener('click', handleClick, true)
+            document.removeEventListener('dblclick', handleClick, true)
+            document.removeEventListener('keydown', handleKey, true)
+          }
+        }, [selection.selecting])
+        if (!selection.selecting) return null
+        const count = selection.picks.length
+        const button = (label, onClick, disabled, primary, title) => h('button', {
+          type: 'button',
+          disabled: Boolean(disabled),
+          title,
+          onClick,
+          style: {
+            ...SMALL_BUTTON_STYLE,
+            background: primary ? UI.primaryFill : 'transparent',
+            color: primary ? UI.primaryText : UI.text,
+            border: `1px solid ${primary ? UI.primaryFill : UI.border}`,
+            opacity: disabled ? 0.4 : 1,
+            cursor: disabled ? 'default' : 'pointer',
+          },
+        }, label)
+        return h('div', {
+          role: 'status',
+          style: {
+            position: 'fixed',
+            left: '50%',
+            bottom: 88,
+            transform: 'translateX(-50%)',
+            zIndex: 10001,
+            padding: '8px 12px',
+            borderRadius: 12,
+            border: `1px solid ${UI.border}`,
+            background: UI.surface,
+            color: UI.text,
+            boxShadow: UI.elevation,
+            fontSize: 12,
+            maxWidth: '80vw',
+          },
+        },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          button('×', () => scene.exit(), false, false, '退出多选'),
+          h('span', { style: { fontWeight: 600 } }, `已选 ${count} 条`),
+          button(expanded ? '收起' : '展开', () => setExpanded(!expanded), false, false),
+          button('全选可见', () => scene.selectAll(visiblePickItems()), selection.busy, false),
+          count > 0 && button('取消全选', () => scene.clear(), selection.busy, false),
+          button(`移入回收站${count ? ` ${count} 条` : ''}`, () => { void deletePicks(selection.picks) }, !count || selection.busy, true)),
+        expanded && h('div', {
+          style: { maxHeight: 160, overflowY: 'auto', marginTop: 8, borderTop: `1px solid ${UI.border}`, paddingTop: 6 },
+        }, selection.picks.length === 0
+          ? h('div', { style: { color: UI.muted } }, '尚未选择会话')
+          : selection.picks.map(item => h('div', {
+            key: item.sessionId,
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '3px 0' },
+          },
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '会话'),
+          button('×', () => scene.toggle(item, visiblePickItems()), false, false, '移除')))))
+      }
+
+      function TrashPanelIcon() {
+        return h('svg', {
+          width: 18,
+          height: 18,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M4 7h16' }),
+        h('path', { d: 'M9 7V5h6v2' }),
+        h('path', { d: 'M6.5 7l1 12h9l1-12' }),
+        h('path', { d: 'M10 11v5M14 11v5' }))
+      }
+
+      function TrashPanel() {
+        const [rows, setRows] = useState([])
+        const [loading, setLoading] = useState(true)
+        const [busy, setBusy] = useState(false)
+        const [error, setError] = useState('')
+        const [selected, setSelected] = useState([])
+        const [sortMode, setSortMode] = useState('folder')
+        const alive = useRef(true)
+        const load = useCallback(async () => {
+          setLoading(true)
+          setError('')
+          try {
+            const value = await sessionDeleteRequest('/list')
+            if (!alive.current) return
+            const next = Array.isArray(value) ? value : []
+            setRows(next)
+            const available = new Set(next.map(row => row.id))
+            setSelected(current => current.filter(id => available.has(id)))
+          } catch (failure) {
+            if (alive.current) setError(sessionDeleteError(failure))
+          } finally {
+            if (alive.current) setLoading(false)
+          }
+        }, [])
+        useEffect(() => {
+          alive.current = true
+          void load()
+          return () => { alive.current = false }
+        }, [load])
+        const runWrite = async (operation, clearSelection = false) => {
+          if (busy) return
+          setBusy(true)
+          setError('')
+          try {
+            await operation()
+            if (clearSelection && alive.current) setSelected([])
+            if (alive.current) await load()
+          } catch (failure) {
+            console.warn(`[${PLUGIN_ID}] trash operation failed:`, failure)
+            if (alive.current) setError(sessionDeleteError(failure))
+          } finally {
+            if (alive.current) setBusy(false)
+          }
+        }
+        const titleOf = row => row.title || row.sessionId || row.id || '未命名会话'
+        const toggleSelected = (id) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
+        const toggleGroup = (ids) => setSelected(current => {
+          const all = ids.every(id => current.includes(id))
+          return all ? current.filter(id => !ids.includes(id)) : [...new Set([...current, ...ids])]
+        })
+        const restoreRows = (ids) => {
+          if (!ids.length) return
+          void runWrite(() => applySessionDelete('restore', ids), true)
+        }
+        const purgeRows = (ids) => {
+          if (busy || !ids.length) return
+          if (!window.confirm(ids.length === 1
+            ? `彻底删除「${titleOf(rows.find(row => row.id === ids[0]) || {})}」？此操作不可恢复。`
+            : `彻底删除选中的 ${ids.length} 条会话？此操作不可恢复。`)) return
+          void runWrite(() => applySessionDelete('purge', ids), true)
+        }
+        const emptyTrash = () => {
+          if (busy) return
+          if (!window.confirm('清空回收站并彻底删除全部条目？此操作不可恢复。')) return
+          void runWrite(() => sessionDeleteRequest('/empty', { method: 'POST', body: {}, attachment: true }), true)
+        }
+        const meta = (row) => {
+          const parts = []
+          if (row.subagentCount > 0) parts.push(`含 ${row.subagentCount} 个子会话`)
+          if (row.wasArchived) parts.push('原为归档')
+          const when = formatDeletedAt(row.deletedAt)
+          if (when) parts.push(when)
+          return parts.join(' · ')
+        }
+        const groups = groupTrashRows(rows, sortMode)
+        const selectedSet = new Set(selected)
+        return h('div', { style: { padding: '18px 20px', color: UI.text, fontSize: 13, maxWidth: 820 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 6 } },
+            h('div', null,
+              h('h2', { style: { margin: 0, fontSize: 18, fontWeight: 600 } }, '回收站'),
+              h('div', { style: { color: UI.muted, fontSize: 12, marginTop: 4 } }, '移入回收站的会话可以在这里恢复，或彻底删除。')),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('button', {
+                type: 'button',
+                style: SMALL_BUTTON_STYLE,
+                disabled: loading || busy,
+                onClick: () => setSortMode(mode => mode === 'folder' ? 'time-desc' : 'folder'),
+              }, sortMode === 'folder' ? '按时间' : '按文件夹'),
+              h('button', { type: 'button', style: SMALL_BUTTON_STYLE, disabled: loading || busy, onClick: () => { void load() } }, '刷新'))),
+          error && h('div', { style: { color: UI.danger, fontSize: 12, margin: '8px 0' } }, error),
+          loading
+            ? h('div', { style: { color: UI.muted, padding: '18px 0' } }, '加载中…')
+            : rows.length === 0
+              ? h('div', { style: { color: UI.muted, padding: '18px 0' } }, '回收站是空的。')
+              : h('div', null,
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0 4px' } },
+                  h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' } },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: selected.length > 0 && selected.length === rows.length,
+                      disabled: busy,
+                      onChange: () => setSelected(selected.length === rows.length ? [] : rows.map(row => row.id)),
+                    }),
+                    selected.length === rows.length ? '取消全选' : '全选'),
+                  selected.length > 0 && h('button', {
+                    type: 'button',
+                    style: SMALL_BUTTON_STYLE,
+                    disabled: busy,
+                    onClick: () => restoreRows(selected),
+                  }, `恢复所选 ${selected.length}`),
+                  selected.length > 0 && h('button', {
+                    type: 'button',
+                    style: { ...SMALL_BUTTON_STYLE, color: UI.danger },
+                    disabled: busy,
+                    onClick: () => purgeRows(selected),
+                  }, `彻底删除所选 ${selected.length}`)),
+                groups.map(group => h('div', { key: group.key, style: { marginTop: 8 } },
+                  !group.flat && h('div', {
+                    style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 2px', borderTop: `1px solid ${UI.border}`, fontWeight: 600, fontSize: 12 },
+                    title: group.key,
+                  },
+                  h('input', {
+                    type: 'checkbox',
+                    'aria-label': `勾选${group.label}`,
+                    checked: group.rows.every(row => selectedSet.has(row.id)),
+                    disabled: busy,
+                    onChange: () => toggleGroup(group.rows.map(row => row.id)),
+                  }),
+                  h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, group.label),
+                  h('span', { style: { color: UI.muted, fontWeight: 400 } }, `(${group.rows.length})`)),
+                  group.rows.map(row => h('div', {
+                    key: row.id,
+                    style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, padding: '8px 2px 8px 18px', borderTop: `1px solid ${UI.border}` },
+                  },
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+                    h('input', {
+                      type: 'checkbox',
+                      'aria-label': `选择回收站会话 ${titleOf(row)}`,
+                      checked: selectedSet.has(row.id),
+                      disabled: busy,
+                      onChange: () => toggleSelected(row.id),
+                    }),
+                    h('div', { style: { minWidth: 0 } },
+                      h('div', { style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, titleOf(row)),
+                      meta(row) && h('div', { style: { color: UI.muted, fontSize: 12, marginTop: 3 } }, meta(row)))),
+                  h('div', { style: { display: 'flex', gap: 6, flexShrink: 0 } },
+                    h('button', { type: 'button', style: SMALL_BUTTON_STYLE, disabled: busy, onClick: () => restoreRows([row.id]) }, '恢复'),
+                    h('button', { type: 'button', style: { ...SMALL_BUTTON_STYLE, color: UI.danger }, disabled: busy, onClick: () => purgeRows([row.id]) }, '彻底删除')))))),
+                h('div', { style: { borderTop: `1px solid ${UI.border}`, paddingTop: 10, marginTop: 8 } },
+                  h('button', { type: 'button', style: { ...SMALL_BUTTON_STYLE, color: UI.danger }, disabled: busy, onClick: emptyTrash }, '清空回收站'))))
+      }
+
+      const disposers = []
+      const addDisposer = (dispose) => { if (typeof dispose === 'function') disposers.push(dispose) }
+      if (menus && typeof menus.register === 'function') {
+        try {
+          addDisposer(menus.register({
+            id: `${PLUGIN_ID}.session-menu`,
+            target: 'session',
+            order: 700,
+            observe: () => {
+              try {
+                const list = ctx.sessions?.list
+                return list ? [list] : []
+              } catch {
+                return []
+              }
+            },
+            resolve: (target) => {
+              let live = false
+              try { live = ctx.sessions?.list?.getSnapshot()?.byId?.[target.sessionId]?.running === true } catch {}
+              const selecting = scene.get().selecting
+              return [
+                {
+                  id: 'batch-select',
+                  label: selecting ? '退出多选' : '多选',
+                  afterContent: true,
+                  separatorBefore: true,
+                  run: () => {
+                    if (selecting) {
+                      scene.exit()
+                      return
+                    }
+                    const picked = pickableRow(target.sessionId)
+                    scene.enter(picked ? { sessionId: target.sessionId, title: picked.title || target.displayTitle || '会话' } : undefined)
+                  },
+                },
+                {
+                  id: 'delete',
+                  label: '移入回收站',
+                  disabled: live,
+                  danger: true,
+                  afterContent: true,
+                  run: () => { void deletePicks([{ sessionId: target.sessionId, title: target.displayTitle || '会话' }]) },
+                },
+              ]
+            },
+          }))
+        } catch (error) {
+          console.warn(`[${PLUGIN_ID}] session menu registration failed:`, error)
+        }
+      } else {
+        console.warn(`[${PLUGIN_ID}] contextMenus is unavailable; the session deletion menu item is disabled.`)
+      }
+      let style = null
+      try {
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+          style = document.createElement('style')
+          style.dataset.plugin = BATCH_CSS_ATTR
+          style.textContent = `[data-row-key^="session:"]:has([${BATCH_PICK_ATTR}][data-seat="leading"]) [${BATCH_PICK_ATTR}][data-seat="action"]{display:none!important}`
+          document.head.append(style)
+        }
+        addDisposer(ctx.slots.inject(LEADING_SLOT, () => ctx.slots.register({
+          name: LEADING_SLOT,
+          id: `${PLUGIN_ID}.batch-pick-leading`,
+          order: 300,
+        }, props => h(BatchPick, { ...props, seat: 'leading' }))))
+        addDisposer(ctx.slots.inject(ROW_ACTION_SLOT, () => ctx.slots.register({
+          name: ROW_ACTION_SLOT,
+          id: `${PLUGIN_ID}.batch-pick`,
+          order: 300,
+        }, props => h(BatchPick, { ...props, seat: 'action' }))))
+        addDisposer(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: TRASH_PANEL_ID,
+          order: 900,
+          label: () => '回收站',
+        }, TrashPanelIcon)))
+        addDisposer(ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: TRASH_PANEL_ID,
+        }, TrashPanel)))
+        addDisposer(ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: `${PLUGIN_ID}.notice`,
+        }, NoticeOverlay)))
+        addDisposer(ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: `${PLUGIN_ID}.batch-bar`,
+        }, BatchBar)))
+      } catch (error) {
+        console.warn(`[${PLUGIN_ID}] trash panel registration failed:`, error)
+      }
+      return () => {
+        scene.exit()
+        clearNotice()
+        if (style) { try { style.remove() } catch {}; style = null }
+        for (const dispose of disposers.reverse()) {
+          try { dispose() } catch {}
+        }
+      }
+    }
+
+    const GIT_ZH = {
+      title: 'Git仓库同步',
+      warning: '请仅同步到私有仓库！公开仓库会暴露 settings.yaml、插件与会话中的隐私信息和密钥。',
+      repoUrl: '私有仓库地址（HTTPS）',
+      token: 'Git 令牌',
+      tokenPlaceholder: '已配置，留空保持不变',
+      everyPrefix: '每',
+      everySuffix: '天自动同步',
+      syncSettings: '同步 DSH 设置',
+      syncPluginConfigs: '同步插件清单与配置',
+      syncSessions: '同步会话',
+      confirmPrivate: '我确认该仓库为私有',
+      confirmPull: '确认覆盖本地？（已留快照）',
+      confirmRestore: '确认恢复此快照？',
+      save: '保存',
+      unsaved: '未保存',
+      test: '测试连接',
+      push: '立即推送',
+      pull: '覆盖本地',
+      clearToken: '清除令牌',
+      restore: '恢复',
+      connected: '连接正常',
+      saved: '已保存',
+      privateNeeded: '无法校验仓库私有性，请确认后重试',
+      last: '上次',
+      snapshots: '快照',
+      messages: '提示',
+      inProgress: '进行中',
+      none: '-',
+    }
+    const GIT_EN = {
+      title: 'Git repository sync',
+      warning: 'Use a private repository only. A public repository exposes settings, plugins, and session contents.',
+      repoUrl: 'Private repository URL (HTTPS)',
+      token: 'Git token',
+      tokenPlaceholder: 'Configured, leave empty to keep',
+      everyPrefix: 'Auto-sync every',
+      everySuffix: 'days',
+      syncSettings: 'Sync DSH settings',
+      syncPluginConfigs: 'Sync plugin manifests and configs',
+      syncSessions: 'Sync sessions',
+      confirmPrivate: 'I confirm this repository is private',
+      confirmPull: 'Overwrite local? (snapshot saved)',
+      confirmRestore: 'Restore this snapshot?',
+      save: 'Save',
+      unsaved: 'Unsaved',
+      test: 'Test connection',
+      push: 'Push now',
+      pull: 'Overwrite local',
+      clearToken: 'Clear token',
+      restore: 'Restore',
+      connected: 'Connected',
+      saved: 'Saved',
+      privateNeeded: 'Private status unavailable; confirm and retry',
+      last: 'Last',
+      snapshots: 'Snapshots',
+      messages: 'Status',
+      inProgress: 'In progress',
+      none: '-',
+    }
+    const GIT_API = (() => {
+      try {
+        return new URL('dsh-git-sync/api', new URL('.', document.baseURI)).pathname.replace(/\/+$/, '')
+      } catch {
+        return '/dsh-git-sync/api'
+      }
+    })()
+
+    async function gitApi(path, method, body) {
+      const options = { method, credentials: 'same-origin' }
+      if (body !== undefined) {
+        options.headers = { 'content-type': 'application/json' }
+        options.body = JSON.stringify(body)
+      }
+      const response = await fetch(`${GIT_API}/${path}`, options)
+      const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }))
+      if (!response.ok || data.ok === false) {
+        throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { code: data.code })
+      }
+      return data
+    }
+
+    function gitFormatSize(stat) {
+      if (!stat || !stat.files) return '0 项'
+      const kb = Math.round(stat.bytes / 1024)
+      const size = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`
+      return `${stat.files} 项 · ${size}`
+    }
+
+    /** Reused Git sync settings, embedded beneath the unified page's Git section. */
+    function GitSettingsSection({ t }) {
+      const [status, setStatus] = useState(null)
+      const [form, setForm] = useState(null)
+      const [token, setToken] = useState('')
+      const [confirmPrivate, setConfirmPrivate] = useState(false)
+      const [confirmPull, setConfirmPull] = useState(false)
+      const [restoreName, setRestoreName] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [progress, setProgress] = useState(null)
+      const [notice, setNotice] = useState('')
+      const [error, setError] = useState('')
+
+      const refresh = useCallback(async () => {
+        try {
+          const data = await gitApi('status', 'GET')
+          setStatus(data)
+          setForm(current => current || { ...data.config })
+          setError('')
+        } catch (failure) {
+          setError(failure.message)
+        }
+      }, [])
+
+      useEffect(() => { void refresh() }, [refresh])
+
+      const setField = (key, value) => setForm(current => ({ ...current, [key]: value }))
+      const act = async (operation) => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        setNotice('')
+        const timer = setInterval(() => {
+          gitApi('progress', 'GET').then(value => setProgress(value?.active ? value : null)).catch(() => {})
+        }, 400)
+        try {
+          const result = await operation()
+          if (result === 'saved') setNotice(t('saved'))
+          else if (result === 'connected') setNotice(t('connected'))
+          else if (result && typeof result.files === 'number') {
+            setNotice(`${result.changed ? (result.pushed ? 'pushed' : 'committed') : 'unchanged'} · ${result.files}`)
+          }
+          await refresh()
+        } catch (failure) {
+          setError(failure.code === 'private_confirmation_required' ? t('privateNeeded') : failure.message)
+        } finally {
+          clearInterval(timer)
+          setProgress(null)
+          setBusy(false)
+        }
+      }
+
+      const border = UI.border
+      const inputStyle = {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '7px 10px',
+        borderRadius: 6,
+        border: `1px solid ${border}`,
+        background: 'transparent',
+        color: UI.text,
+        fontSize: 13,
+        marginTop: 4,
+      }
+      const fieldStyle = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: UI.muted, marginBottom: 10 }
+      const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8 }
+      const buttonStyle = (primary) => ({
+        padding: '7px 12px',
+        borderRadius: 6,
+        cursor: busy ? 'wait' : 'pointer',
+        border: `1px solid ${primary ? UI.accent : border}`,
+        background: primary ? UI.accent : 'transparent',
+        color: primary ? '#fff' : UI.text,
+        fontSize: 12,
+      })
+      if (!form) return h('div', { style: { padding: '8px 0', color: UI.muted, fontSize: 12 } }, error || '加载中…')
+      const sizes = status?.sizes || {}
+      const dirty = Boolean(form && status && JSON.stringify(form) !== JSON.stringify(status.config))
+      const messages = [
+        progress ? `${t('inProgress')}: ${progress.phase}${progress.total ? ` (${progress.current}/${progress.total})` : ''}` : '',
+        error,
+        notice,
+        status?.lastMessage || '',
+      ].filter(Boolean).join('\n')
+
+      return h('div', { style: { padding: '4px 0 0', maxWidth: 'none', color: UI.text, fontSize: 13 } },
+        h('div', { style: { color: UI.danger, fontSize: 12, lineHeight: 1.5, marginBottom: 14 } }, t('warning')),
+        h('label', { style: fieldStyle },
+          h('span', null, t('repoUrl')),
+          h('input', { style: inputStyle, value: form.repoUrl || '', onChange: event => setField('repoUrl', event.target.value), placeholder: 'https://gitee.com/owner/repo.git' })),
+        h('label', { style: fieldStyle },
+          h('span', null, t('token')),
+          h('input', { style: inputStyle, type: 'password', value: token, onChange: event => setToken(event.target.value), autoComplete: 'off', placeholder: status?.tokenConfigured ? t('tokenPlaceholder') : '' })),
+        h('label', { style: rowStyle },
+          h('input', { type: 'checkbox', checked: Boolean(form.autoSync), onChange: event => setField('autoSync', event.target.checked) }),
+          t('everyPrefix'),
+          h('input', {
+            type: 'number',
+            min: 1,
+            max: 30,
+            value: form.everyDays ?? 1,
+            onChange: event => setField('everyDays', Number(event.target.value)),
+            style: { ...inputStyle, width: 56, margin: '0 4px', padding: '4px 6px' },
+          }),
+          t('everySuffix')),
+        ...[
+          ['syncSettings', 'syncSettings', 'settings'],
+          ['syncPluginConfigs', 'syncPluginConfigs', 'plugins'],
+          ['syncSessions', 'syncSessions', 'sessions'],
+        ].map(([key, label, sizeKey]) => h('label', { style: rowStyle, key },
+          h('input', { type: 'checkbox', checked: Boolean(form[key]), onChange: event => setField(key, event.target.checked) }),
+          t(label),
+          h('span', { style: { color: UI.muted, fontSize: 11 } }, gitFormatSize(sizes[sizeKey])))),
+        error === t('privateNeeded') && h('label', { style: { ...rowStyle, color: UI.danger } },
+          h('input', { type: 'checkbox', checked: confirmPrivate, onChange: event => setConfirmPrivate(event.target.checked) }),
+          t('confirmPrivate')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: '14px 0' } },
+          h('button', {
+            type: 'button',
+            style: buttonStyle(true),
+            disabled: busy,
+            onClick: () => act(async () => {
+              if (token.trim()) {
+                await gitApi('token', 'POST', { token: token.trim() })
+                setToken('')
+              }
+              await gitApi('settings', 'PUT', { ...form, force: confirmPrivate })
+              return 'saved'
+            }),
+          }, t('save')),
+          dirty && h('span', { style: { color: UI.danger, fontSize: 11 } }, t('unsaved')),
+          h('button', {
+            type: 'button',
+            style: buttonStyle(false),
+            disabled: busy,
+            onClick: () => act(async () => {
+              await gitApi('test', 'POST', { force: confirmPrivate })
+              return 'connected'
+            }),
+          }, t('test')),
+          h('button', {
+            type: 'button',
+            style: buttonStyle(false),
+            disabled: busy,
+            onClick: () => act(() => gitApi('push', 'POST', { force: confirmPrivate })),
+          }, t('push')),
+          h('button', {
+            type: 'button',
+            style: buttonStyle(false),
+            disabled: busy,
+            onClick: () => {
+              if (!confirmPull) {
+                setConfirmPull(true)
+                return
+              }
+              setConfirmPull(false)
+              void act(() => gitApi('pull', 'POST', { confirm: true, force: confirmPrivate }))
+            },
+          }, confirmPull ? t('confirmPull') : t('pull')),
+          h('button', {
+            type: 'button',
+            style: { ...buttonStyle(false), color: UI.danger },
+            disabled: busy,
+            onClick: () => act(() => gitApi('token', 'POST', { token: null })),
+          }, t('clearToken'))),
+        h('div', { style: { borderTop: `1px solid ${border}`, paddingTop: 8, color: UI.muted, fontSize: 12 } },
+          h('div', null,
+            `${t('last')}: ${status?.lastRunAt ? new Date(status.lastRunAt).toLocaleString() : t('none')}`,
+            status?.lastError ? ` · ${status.lastError}` : ''),
+          h('div', { style: { marginTop: 6 } },
+            `${t('snapshots')}:`,
+            status?.snapshots?.length
+              ? status.snapshots.slice(0, 5).map(name => h('span', { key: name, style: { marginLeft: 8 } },
+                name,
+                h('button', {
+                  type: 'button',
+                  style: { ...buttonStyle(false), padding: '2px 6px', marginLeft: 4, fontSize: 11 },
+                  disabled: busy,
+                  onClick: () => {
+                    if (restoreName !== name) {
+                      setRestoreName(name)
+                      return
+                    }
+                    setRestoreName('')
+                    void act(() => gitApi('snapshot/restore', 'POST', { name, confirm: true }))
+                  },
+                }, restoreName === name ? t('confirmRestore') : t('restore'))))
+              : ` ${t('none')}`)),
+        h('div', { style: { marginTop: 10 } },
+          h('div', { style: { color: UI.text, fontSize: 12, fontWeight: 600, marginBottom: 4 } }, t('messages')),
+          h('div', {
+            style: {
+              width: '100%',
+              minHeight: 72,
+              maxHeight: 180,
+              overflowY: 'auto',
+              boxSizing: 'border-box',
+              padding: '6px 8px',
+              borderRadius: 6,
+              border: `1px solid ${border}`,
+              background: 'transparent',
+              color: UI.text,
+              fontSize: 12,
+              whiteSpace: 'pre-wrap',
+              userSelect: 'text',
+            },
+          }, messages)))
+    }
+
+    function SoundRow({ label, value, disabled, onChange, onPreview }) {
+      const incoming = SOUND_OPTIONS.includes(value) ? value : 'off'
+      const [selected, setSelected] = useState(incoming)
+      useEffect(() => {
+        setSelected(SOUND_OPTIONS.includes(value) ? value : 'off')
+      }, [value])
+      const current = SOUND_OPTIONS.includes(selected) ? selected : 'off'
+      const previewDisabled = current === 'off'
+      return h('div', { style: { margin: '10px 0' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+          h('span', { style: { fontWeight: 500 } }, label),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 } },
+            h('select', {
+              'aria-label': label,
+              style: SELECT_STYLE,
+              value: current,
+              disabled: Boolean(disabled),
+              onChange: event => {
+                const next = event.target.value
+                setSelected(next)
+                onChange(next)
+              },
+            }, SOUND_OPTIONS.map(id => h('option', { key: id, value: id }, SOUND_LABELS[id]))),
+            h('button', {
+              type: 'button',
+              'aria-label': `试听${label}`,
+              title: previewDisabled ? '当前选择为关闭' : '试听当前所选提示音',
+              style: {
+                ...SMALL_BUTTON_STYLE,
+                opacity: previewDisabled ? 0.45 : 1,
+                cursor: previewDisabled ? 'default' : 'pointer',
+              },
+              disabled: previewDisabled,
+              onClick: () => { if (!previewDisabled) onPreview?.(current) },
+            }, '试听'))))
+    }
+
+    function createSettingsPage(config, gitT) {
+      return function SettingsPage() {
+        const soundDone = useSynced(config?.notifySoundDone, SOUND_DEFAULTS.notifySoundDone)
+        const soundFailed = useSynced(config?.notifySoundFailed, SOUND_DEFAULTS.notifySoundFailed)
+        const soundAttention = useSynced(config?.notifySoundAttention, SOUND_DEFAULTS.notifySoundAttention)
+        const notifyVolume = useSynced(config?.notifyVolume, SOUND_VOLUME_RANGE.default)
+        const [volumeDraft, setVolumeDraft] = useState(null)
+        const shownVolume = volumeDraft === null ? notifyVolume : volumeDraft
+        const [busy, setBusy] = useState(false)
+        const [error, setError] = useState('')
+        const [notice, setNotice] = useState('')
+        const previewPlayer = useRef(null)
+        const volumeRef = useRef(shownVolume)
+        const busyRef = useRef(false)
+        const pendingRef = useRef(null)
+        const volumeTimer = useRef(null)
+        volumeRef.current = shownVolume
+        useEffect(() => () => {
+          try { previewPlayer.current?.dispose() } catch {}
+          previewPlayer.current = null
+          if (volumeTimer.current) clearTimeout(volumeTimer.current)
+          volumeTimer.current = null
+        }, [])
+        useEffect(() => {
+          if (volumeDraft !== null && notifyVolume === volumeDraft) setVolumeDraft(null)
+        }, [notifyVolume, volumeDraft])
+        const preview = (choice) => {
+          if (!SOUND_OPTIONS.includes(choice) || choice === 'off') return
+          try {
+            if (!previewPlayer.current) previewPlayer.current = createSoundPlayer(() => volumeRef.current)
+            previewPlayer.current.play(choice)
+          } catch (failure) {
+            console.warn(`[${PLUGIN_ID}] sound preview failed:`, failure)
+          }
+        }
+        const save = async (patch) => {
+          if (busyRef.current) {
+            pendingRef.current = { ...(pendingRef.current || {}), ...patch }
+            return
+          }
+          busyRef.current = true
+          setBusy(true)
+          setError('')
+          setNotice('')
+          try {
+            const response = await fetch(CONFIG_URL, {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(patch),
+            })
+            let data = null
+            try { data = await response.json() } catch {}
+            if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+            setNotice('已保存')
+            if (Object.hasOwn(patch, 'notifyVolume')) preview(soundDone)
+          } catch (failure) {
+            setError(failure instanceof Error ? failure.message : String(failure))
+          } finally {
+            busyRef.current = false
+            setBusy(false)
+            const pending = pendingRef.current
+            pendingRef.current = null
+            if (pending) void save(pending)
+          }
+        }
+        const commitVolume = (value) => {
+          if (volumeTimer.current) {
+            clearTimeout(volumeTimer.current)
+            volumeTimer.current = null
+          }
+          void save({ notifyVolume: value })
+        }
+        const scheduleVolume = (value) => {
+          setVolumeDraft(value)
+          if (volumeTimer.current) clearTimeout(volumeTimer.current)
+          volumeTimer.current = setTimeout(() => {
+            volumeTimer.current = null
+            commitVolume(value)
+          }, 250)
+        }
+        const sectionTitle = (text) => h('h3', { style: { margin: '0 0 6px', fontSize: 14, fontWeight: 600 } }, text)
+        return h('div', { style: { padding: 16, maxWidth: 820, color: UI.text, fontSize: 13 } },
+          h('h2', { style: { margin: '0 0 6px', fontSize: 18, fontWeight: 600 } }, 'DSH 综合套件'),
+          h('div', { style: { minHeight: 18, margin: '8px 0', fontSize: 12, color: error ? UI.danger : UI.muted } }, busy ? '保存中…' : error || notice),
+          h('hr', { style: HR_STYLE }),
+          sectionTitle('提示音'),
+          h(SoundRow, {
+            label: '任务完成',
+            value: soundDone,
+            disabled: busy,
+            onChange: value => { void save({ notifySoundDone: value }) },
+            onPreview: preview,
+          }),
+          h(SoundRow, {
+            label: '任务失败',
+            value: soundFailed,
+            disabled: busy,
+            onChange: value => { void save({ notifySoundFailed: value }) },
+            onPreview: preview,
+          }),
+          h(SoundRow, {
+            label: '需要你操作',
+            value: soundAttention,
+            disabled: busy,
+            onChange: value => { void save({ notifySoundAttention: value }) },
+            onPreview: preview,
+          }),
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', margin: '10px 0' } },
+            h('label', { htmlFor: `${PLUGIN_ID}-volume`, style: { fontWeight: 500 } }, '总音量'),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+              h('input', {
+                id: `${PLUGIN_ID}-volume`,
+                type: 'range',
+                min: SOUND_VOLUME_RANGE.min,
+                max: SOUND_VOLUME_RANGE.max,
+                step: 10,
+                value: shownVolume,
+                onChange: event => scheduleVolume(Number(event.target.value)),
+                onPointerUp: event => commitVolume(Number(event.currentTarget.value)),
+                onKeyUp: event => commitVolume(Number(event.currentTarget.value)),
+                onBlur: event => commitVolume(Number(event.currentTarget.value)),
+                style: { width: 140, accentColor: UI.accent, cursor: 'pointer' },
+              }),
+              h('span', { style: { color: UI.muted, fontSize: 12, minWidth: 42, textAlign: 'right' } }, `${shownVolume}%`))),
+          h('hr', { style: HR_STYLE }),
+          sectionTitle('Git 同步'),
+          h(GitSettingsSection, { t: gitT }),
+          h('hr', { style: HR_STYLE }),
+          sectionTitle('其它'),
+          ...['自动最大宽度', '标题栏重启', '会话删除'].map(label => h('div', {
+            key: label,
+            style: { margin: '6px 0', color: UI.muted, fontSize: 12 },
+          }, `${label} · 已启用`)))
+      }
+    }
+
+    return {
+      inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiSession:sessionStatus', 'contextMenus'],
+      apply(ctx, config) {
+        const cfg = config || {}
+        let gitT = key => GIT_ZH[key] || key
+        try {
+          if (typeof ctx.locale?.register === 'function') {
+            ctx.locale.register('dsh-git-sync', 'zh', GIT_ZH)
+            ctx.locale.register('dsh-git-sync', 'en', GIT_EN)
+            const bound = typeof ctx.locale.bind === 'function' ? ctx.locale.bind('dsh-git-sync') : null
+            if (bound) gitT = key => bound(key) || GIT_ZH[key] || key
+          }
+        } catch {}
+
+        const SettingsPage = createSettingsPage(cfg, gitT)
+        ctx.effect(() => {
+          const dispose = ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: PLUGIN_ID,
+            order: 90,
+            label: () => 'DSH 综合套件',
+          }, SettingsPage))
+          return () => { if (typeof dispose === 'function') dispose() }
+        }, 'dsh-combo-kit: settings section')
+
+        const start = (label, starter) => {
+          ctx.effect(() => {
+            try {
+              return starter() || (() => {})
+            } catch (error) {
+              console.warn(`[${PLUGIN_ID}] ${label} failed to start:`, error)
+              return () => {}
+            }
+          }, `${PLUGIN_ID}: ${label}`)
+        }
+        start('scenario sounds', () => startNotifySound(ctx, cfg))
+        start('auto width', () => startAutoWidth())
+        start('titlebar restart', () => startRestartTitlebar())
+        start('session delete', () => startSessionDelete(ctx))
+      },
+      __internals: {
+        computeSoundTransitions,
+        startNotifySound,
+        autoWidthCss,
+        SOUND_OPTIONS,
+        SOUND_DEFAULTS,
+        SOUND_CUES,
+        SOUND_VOLUME_RANGE,
+        soundVolumeMultiplier,
+        createSoundPlayer,
+        projectLabel,
+        groupTrashRows,
+        createBatchSelectionScene,
+      },
+    }
+  },
+})
