@@ -13,6 +13,9 @@ window.__ModuleLoader__.load({
     const TITLEBAR_ATTR = 'data-dsh-combo-kit-titlebar-restart'
     const RESTART_ENV_URL = '/plugins/dsh-combo-kit/environment'
     const RESTART_URL = '/plugins/dsh-combo-kit/restart'
+    const REFRESH_MARKER_KEY = `${PLUGIN_ID}:refresh-session`
+    const REFRESH_MARKER_TTL_MS = 120000
+    const REFRESH_DELAY_MS = 80
     const CONFIG_URL = (() => {
       try {
         return new URL('dsh-combo-kit/api/config', new URL('.', document.baseURI)).pathname
@@ -355,22 +358,20 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function startRestartTitlebar() {
+    function startRestartTitlebar(getSessionId) {
       if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
       let disposed = false
       let button = null
+      let menu = null
+      let refreshItem = null
+      let restartItem = null
       let attempts = 0
       let retryTimer = null
       let probeTimer = null
       let revertTimer = null
       let phase = 'idle'
       const controller = new AbortController()
-      const setLabel = (text, hint) => {
-        if (!button) return
-        button.textContent = text
-        if (hint) button.setAttribute('aria-label', hint)
-        else button.removeAttribute('aria-label')
-      }
+
       const clearRevert = () => {
         if (revertTimer) clearTimeout(revertTimer)
         revertTimer = null
@@ -381,17 +382,48 @@ window.__ModuleLoader__.load({
         if (button) {
           button.disabled = false
           button.removeAttribute('aria-busy')
-          setLabel('重启', '')
+        }
+        if (restartItem) {
+          restartItem.textContent = '重启 DSH'
+          restartItem.disabled = false
+          restartItem.setAttribute('title', '重启 DeepSeek Harness 应用与 Host')
+          restartItem.removeAttribute('aria-busy')
         }
       }
       const fail = (message) => {
         phase = 'failed'
-        if (!button) return
-        button.disabled = false
-        button.removeAttribute('aria-busy')
-        setLabel('重启失败', message || '重启失败')
+        if (button) {
+          button.disabled = false
+          button.removeAttribute('aria-busy')
+          button.setAttribute('aria-label', message || '重启失败')
+        }
+        if (restartItem) {
+          restartItem.textContent = '重启失败'
+          restartItem.disabled = false
+          restartItem.setAttribute('title', message || '重启失败')
+        }
         clearRevert()
         revertTimer = setTimeout(reset, 2500)
+      }
+      const onOutside = (event) => {
+        if (menu && !menu.contains(event.target) && button && !button.contains(event.target)) closeMenu()
+      }
+      const onKey = (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          closeMenu()
+        }
+      }
+      const closeMenu = () => {
+        if (menu) {
+          try { menu.remove() } catch {}
+          menu = null
+        }
+        refreshItem = null
+        restartItem = null
+        if (button) button.setAttribute('aria-expanded', 'false')
+        document.removeEventListener('pointerdown', onOutside, true)
+        document.removeEventListener('keydown', onKey, true)
       }
       const send = async () => {
         clearRevert()
@@ -399,7 +431,11 @@ window.__ModuleLoader__.load({
         if (button) {
           button.disabled = true
           button.setAttribute('aria-busy', 'true')
-          setLabel('正在重启…', '正在重启 DeepSeek Harness')
+        }
+        if (restartItem) {
+          restartItem.disabled = true
+          restartItem.setAttribute('aria-busy', 'true')
+          restartItem.textContent = '正在重启…'
         }
         try {
           const response = await fetch(RESTART_URL, { method: 'POST', credentials: 'same-origin', signal: controller.signal })
@@ -414,22 +450,74 @@ window.__ModuleLoader__.load({
           if (!disposed) fail('重启请求未送达，请稍后重试')
         }
       }
+      const menuItem = (label, title, onActivate) => {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.setAttribute('role', 'menuitem')
+        item.textContent = label
+        if (title) item.setAttribute('title', title)
+        item.setAttribute('style', `display:block;width:100%;text-align:left;padding:8px 12px;border:0;border-radius:6px;background:transparent;color:${UI.text};font:inherit;font-size:13px;cursor:pointer;`)
+        item.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onActivate(item)
+        })
+        return item
+      }
+      const openMenu = () => {
+        if (disposed || menu || !button) return
+        const anchor = button.getBoundingClientRect()
+        menu = document.createElement('div')
+        menu.setAttribute('role', 'menu')
+        menu.setAttribute('data-dsh-combo-kit-restart-menu', '')
+        menu.setAttribute('style', [
+          'position:fixed',
+          `left:${Math.max(8, Math.min(anchor.left, window.innerWidth - 188))}px`,
+          `top:${Math.min(anchor.bottom + 6, window.innerHeight - 120)}px`,
+          'z-index:10002',
+          'min-width:168px',
+          'padding:6px',
+          `border:1px solid ${UI.border}`,
+          'border-radius:10px',
+          `background:${UI.surface}`,
+          `color:${UI.text}`,
+          `box-shadow:${UI.elevation}`,
+          'font-family:inherit',
+        ].join(';'))
+        refreshItem = menuItem('刷新页面', '重新加载当前页面，不中断后台任务', () => {
+          closeMenu()
+          const sessionId = typeof getSessionId === 'function' ? getSessionId() : null
+          writeRefreshMarker(sessionId)
+          setTimeout(() => {
+            try { location.reload() } catch (error) { console.error(`[${PLUGIN_ID}] refresh failed:`, error) }
+          }, REFRESH_DELAY_MS)
+        })
+        restartItem = menuItem('重启 DSH', '重启 DeepSeek Harness 应用与 Host', (item) => {
+          if (disposed || phase === 'busy') return
+          if (phase === 'failed') reset()
+          if (phase === 'confirm') {
+            void send()
+            return
+          }
+          phase = 'confirm'
+          item.textContent = '确认重启'
+          item.setAttribute('title', '再次点击确认重启 DSH')
+          clearRevert()
+          revertTimer = setTimeout(reset, 4000)
+        })
+        menu.appendChild(refreshItem)
+        menu.appendChild(restartItem)
+        document.body.appendChild(menu)
+        button.setAttribute('aria-expanded', 'true')
+        document.addEventListener('pointerdown', onOutside, true)
+        document.addEventListener('keydown', onKey, true)
+      }
       const onClick = (event) => {
         event.preventDefault()
         event.stopPropagation()
         if (disposed || phase === 'busy') return
-        if (phase === 'failed') reset()
-        if (phase === 'confirm') {
-          void send()
-          return
-        }
-        phase = 'confirm'
-        if (button) {
-          button.disabled = false
-          setLabel('确认重启', '再次点击确认重启 DSH')
-          clearRevert()
-          revertTimer = setTimeout(reset, 4000)
-        }
+        if (menu) closeMenu()
+        else openMenu()
       }
       const appendButton = (bar) => {
         if (disposed || button) return
@@ -441,6 +529,8 @@ window.__ModuleLoader__.load({
         button = document.createElement('button')
         button.type = 'button'
         button.setAttribute('role', 'menuitem')
+        button.setAttribute('aria-haspopup', 'menu')
+        button.setAttribute('aria-expanded', 'false')
         button.setAttribute(TITLEBAR_ATTR, '')
         button.textContent = '重启'
         button.addEventListener('pointerdown', (event) => event.preventDefault())
@@ -489,6 +579,7 @@ window.__ModuleLoader__.load({
       void probe()
       return () => {
         disposed = true
+        closeMenu()
         clearRevert()
         if (retryTimer) clearTimeout(retryTimer)
         if (probeTimer) clearTimeout(probeTimer)
@@ -515,6 +606,68 @@ window.__ModuleLoader__.load({
       if (body?.reason === 'non-desktop') return '当前不是桌面应用环境'
       if (body?.reason === 'exe-not-found') return '找不到 DSH 程序路径，无法重启'
       return '重启失败，请稍后重试'
+    }
+
+    function readRefreshMarker() {
+      if (typeof localStorage === 'undefined') return null
+      try {
+        const raw = localStorage.getItem(REFRESH_MARKER_KEY)
+        if (raw === null) return null
+        const marker = JSON.parse(raw)
+        if (!marker || typeof marker.sessionId !== 'string' || !marker.sessionId || typeof marker.at !== 'number'
+          || Date.now() - marker.at > REFRESH_MARKER_TTL_MS) {
+          localStorage.removeItem(REFRESH_MARKER_KEY)
+          return null
+        }
+        return marker
+      } catch {
+        return null
+      }
+    }
+
+    function writeRefreshMarker(sessionId) {
+      if (typeof localStorage === 'undefined' || typeof sessionId !== 'string' || !sessionId) return
+      try {
+        localStorage.setItem(REFRESH_MARKER_KEY, JSON.stringify({ sessionId, at: Date.now() }))
+      } catch (error) {
+        console.warn(`[${PLUGIN_ID}] could not remember the session across refresh:`, error)
+      }
+    }
+
+    function clearRefreshMarker() {
+      if (typeof localStorage === 'undefined') return
+      try { localStorage.removeItem(REFRESH_MARKER_KEY) } catch {}
+    }
+
+    /** Restore the open Session after a same-origin page refresh without touching the Host. */
+    function restorePendingRefresh(ctx) {
+      let cancelled = false
+      let timer = null
+      const MAX_ROUNDS = 20
+      const round = (index) => {
+        if (cancelled) return
+        const marker = readRefreshMarker()
+        if (!marker) return
+        const workspace = ctx.get?.('uiWorkspace')
+        let accepted = false
+        if (workspace && typeof workspace.openSession === 'function') {
+          try {
+            workspace.openSession(marker.sessionId)
+            accepted = true
+          } catch {}
+        }
+        if (accepted) {
+          clearRefreshMarker()
+          return
+        }
+        if (index < MAX_ROUNDS) timer = setTimeout(() => { timer = null; round(index + 1) }, 700)
+      }
+      timer = setTimeout(() => { timer = null; round(0) }, 1200)
+      return () => {
+        cancelled = true
+        if (timer) clearTimeout(timer)
+        timer = null
+      }
     }
 
     const UI = {
@@ -1818,6 +1971,15 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiSession:sessionStatus', 'contextMenus'],
       apply(ctx, config) {
         const cfg = config || {}
+        const sessionRef = { current: null }
+        function SessionTracker({ sessionId }) {
+          useEffect(() => {
+            const next = typeof sessionId === 'string' ? sessionId : null
+            sessionRef.current = next
+            return () => { if (sessionRef.current === next) sessionRef.current = null }
+          }, [sessionId])
+          return null
+        }
         let gitT = key => GIT_ZH[key] || key
         try {
           if (typeof ctx.locale?.register === 'function') {
@@ -1839,6 +2001,16 @@ window.__ModuleLoader__.load({
           return () => { if (typeof dispose === 'function') dispose() }
         }, 'dsh-combo-kit: settings section')
 
+        ctx.effect(() => {
+          const dispose = ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+            name: 'conversation.session.header.utilities',
+            id: `${PLUGIN_ID}.session-tracker`,
+            order: 10000,
+          }, SessionTracker))
+          return () => { if (typeof dispose === 'function') dispose() }
+        }, 'dsh-combo-kit: session tracker')
+        ctx.effect(() => restorePendingRefresh(ctx), 'dsh-combo-kit: refresh session restore')
+
         const start = (label, starter) => {
           ctx.effect(() => {
             try {
@@ -1851,7 +2023,7 @@ window.__ModuleLoader__.load({
         }
         start('scenario sounds', () => startNotifySound(ctx, cfg))
         start('auto width', () => startAutoWidth())
-        start('titlebar restart', () => startRestartTitlebar())
+        start('titlebar restart', () => startRestartTitlebar(() => sessionRef.current))
         start('session delete', () => startSessionDelete(ctx))
       },
       __internals: {
@@ -1869,6 +2041,10 @@ window.__ModuleLoader__.load({
         createBatchSelectionScene,
         gitApi,
         GIT_API,
+        readRefreshMarker,
+        writeRefreshMarker,
+        clearRefreshMarker,
+        restorePendingRefresh,
       },
     }
   },

@@ -137,6 +137,11 @@ test('the client exposes one unified settings page, three sound previews and the
   assert.doesNotMatch(source, /sidebar\.footer\.action|conversation\.session\.header\.actions|settings\.general\.item/)
   assert.doesNotMatch(source, /restart_now|Command\('restart'\)|\/restart command/)
   assert.doesNotMatch(source, /仅关闭|等待重启|强制重启|restart-now\.config/)
+  assert.match(source, /aria-haspopup', 'menu'/)
+  assert.match(source, /'data-dsh-combo-kit-restart-menu'/)
+  assert.match(source, /'刷新页面'/)
+  assert.match(source, /'重启 DSH'/)
+  assert.doesNotMatch(source, /热更新插件|刷新插件与界面/)
   assert.doesNotMatch(source, /enable(AutoWidth|Notify|Restart|SessionDelete|GitSync)/)
 })
 
@@ -210,9 +215,12 @@ test('floating batch bar and undo notice follow DSH theme tokens in both themes'
 
 test('all features start unconditionally when the client applies', () => {
   const applySource = source.slice(source.lastIndexOf('apply(ctx, config)'))
-  for (const call of ['startNotifySound(ctx, cfg)', 'startAutoWidth()', 'startRestartTitlebar()', 'startSessionDelete(ctx)']) {
+  for (const call of ['startNotifySound(ctx, cfg)', 'startAutoWidth()', 'startRestartTitlebar(() => sessionRef.current)', 'startSessionDelete(ctx)']) {
     assert.ok(applySource.includes(call), call)
   }
+  assert.match(applySource, /startRestartTitlebar\(\(\) => sessionRef\.current\)/)
+  assert.match(applySource, /conversation\.session\.header\.utilities/)
+  assert.match(source, /REFRESH_MARKER_KEY = `\$\{PLUGIN_ID\}:refresh-session`/)
   assert.doesNotMatch(applySource, /watchValue/)
   assert.equal(source.includes('enableNotify'), false)
   assert.equal(source.includes('enableGitSync'), false)
