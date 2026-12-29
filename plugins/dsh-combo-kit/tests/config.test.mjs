@@ -11,32 +11,37 @@ import {
   extractGitConfig,
 } from '../index.js'
 
-test('defaults contain exactly the three sound choices, total volume and eight git fields', () => {
+test('defaults contain exactly the sound, volume, catalog region and eight git fields', () => {
   assert.deepEqual(SOUND_OPTIONS, ['off', 'soft', 'chime', 'bell', 'urgent'])
   assert.deepEqual(SOUND_VOLUME_RANGE, { min: 50, max: 200, default: 100 })
   assert.deepEqual(Object.keys(SOUND_FIELDS), [
     'notifySoundDone', 'notifySoundFailed', 'notifySoundAttention',
   ])
   assert.deepEqual(Object.keys(DEFAULT_CONFIG).sort(), [
-    ...Object.keys(SOUND_FIELDS), 'notifyVolume', ...GIT_FIELDS,
+    ...Object.keys(SOUND_FIELDS), 'notifyVolume', 'catalogRegion', ...GIT_FIELDS,
   ].sort())
   assert.equal(DEFAULT_CONFIG.notifySoundDone, 'chime')
   assert.equal(DEFAULT_CONFIG.notifySoundFailed, 'urgent')
   assert.equal(DEFAULT_CONFIG.notifySoundAttention, 'bell')
   assert.equal(DEFAULT_CONFIG.notifyVolume, 100)
+  assert.equal(DEFAULT_CONFIG.catalogRegion, 'global')
   assert.equal(DEFAULT_CONFIG.autoSync, false)
   for (const key of ['enableAutoWidth', 'enableRestart', 'enableSessionDelete', 'enableNotify', 'enableGitSync']) {
     assert.equal(key in DEFAULT_CONFIG, false, key)
   }
 })
 
-test('UI patches accept only total volume and sound choices', () => {
+test('UI patches accept only volume, sound choices and catalog region', () => {
   assert.deepEqual(validateUiPatch({ notifyVolume: 150, notifySoundDone: 'soft' }), {
     notifyVolume: 150,
     notifySoundDone: 'soft',
   })
   assert.deepEqual(validateUiPatch({ notifyVolume: 50 }), { notifyVolume: 50 })
   assert.deepEqual(validateUiPatch({ notifyVolume: 200 }), { notifyVolume: 200 })
+  assert.deepEqual(validateUiPatch({ catalogRegion: 'china' }), { catalogRegion: 'china' })
+  assert.deepEqual(validateUiPatch({ catalogRegion: 'global' }), {
+    catalogRegion: 'global',
+  })
   for (const value of [49, 201, 100.5, '100', null]) {
     assert.throws(() => validateUiPatch({ notifyVolume: value }), /notifyVolume/i)
   }
@@ -44,6 +49,8 @@ test('UI patches accept only total volume and sound choices', () => {
     assert.throws(() => validateUiPatch({ [key]: false }), /unsupported/i, key)
   }
   assert.throws(() => validateUiPatch({ autoSync: true }), /unsupported/i)
+  assert.throws(() => validateUiPatch({ catalogRegion: 'https://example.com/plugins.json' }), /region/i)
+  assert.throws(() => validateUiPatch({ catalogRegion: 'us' }), /region/i)
   assert.throws(() => validateUiPatch({ notifySoundFailed: 'explode' }), /sound/i)
   assert.throws(() => validateUiPatch(null), /object/i)
 })

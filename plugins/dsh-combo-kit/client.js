@@ -684,14 +684,9 @@ window.__ModuleLoader__.load({
     const HR_STYLE = { border: 0, borderTop: `1px solid ${UI.border}`, margin: '18px 0' }
     const SELECT_STYLE = {
       padding: '4px 8px',
-      borderRadius: 6,
-      border: `1px solid ${UI.border}`,
-      background: 'transparent',
-      color: UI.text,
-      fontSize: 12,
-    }
-    const SMALL_BUTTON_STYLE = {
-      padding: '4px 10px',
+      height: 28,
+      lineHeight: '18px',
+      boxSizing: 'border-box',
       borderRadius: 6,
       border: `1px solid ${UI.border}`,
       background: 'transparent',
@@ -699,11 +694,184 @@ window.__ModuleLoader__.load({
       fontSize: 12,
       cursor: 'pointer',
     }
+    const SMALL_BUTTON_STYLE = {
+      padding: '4px 10px',
+      height: 28,
+      lineHeight: '18px',
+      boxSizing: 'border-box',
+      whiteSpace: 'nowrap',
+      borderRadius: 6,
+      border: `1px solid ${UI.border}`,
+      background: 'transparent',
+      color: UI.text,
+      fontSize: 12,
+      cursor: 'pointer',
+    }
+    const BLUE_BUTTON_STYLE = {
+      ...SMALL_BUTTON_STYLE,
+      borderColor: UI.accent,
+      background: UI.accent,
+      color: '#fff',
+    }
 
     const SESSION_DELETE_API = '/api/dsh-session-delete-api'
     const ATTACHMENT_HEADER = 'x-dsh-session-delete-attachments'
     const ATTACHMENT_SCOPE = 'images-files-cache'
     const TRASH_PANEL_ID = `${PLUGIN_ID}.trash`
+    const CATALOG_PANEL_ID = `${PLUGIN_ID}.catalog`
+    const CATALOG_DEFAULT_REGION = 'global'
+    const CATALOG_REGION_LABELS = { global: '全球', china: '中国大陆' }
+    const CATALOG_API_BASE = (() => {
+      try {
+        return new URL('dsh-combo-kit/api/catalog', new URL('.', document.baseURI)).pathname
+      } catch {
+        return '/dsh-combo-kit/api/catalog'
+      }
+    })()
+
+    async function catalogApi(path, method = 'GET', body) {
+      const response = await fetch(`${CATALOG_API_BASE}${path}`, {
+        method,
+        credentials: 'same-origin',
+        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      let data = null
+      try { data = await response.json() } catch {}
+      if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+      return data
+    }
+
+    function catalogDescription(description) {
+      if (typeof description === 'string') return description
+      if (!description || typeof description !== 'object') return ''
+      return String(description.zh || description.en || '')
+    }
+
+    function catalogCount(value) {
+      const number = Number(value || 0)
+      if (number >= 10000) return `${(number / 10000).toFixed(1)}万`
+      if (number >= 1000) return `${(number / 1000).toFixed(1)}k`
+      return String(number)
+    }
+
+    function formatLog(entry) {
+      if (!entry) return ''
+      const date = new Date(entry.at)
+      const pad = value => String(value).padStart(2, '0')
+      return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${entry.text}`
+    }
+
+    const UPDATE_STATE_KEY = `${PLUGIN_ID}:update-state`
+
+    function readUpdateState() {
+      try {
+        const raw = localStorage.getItem(UPDATE_STATE_KEY)
+        if (!raw) return {}
+        const parsed = JSON.parse(raw)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+
+    function writeUpdateState(items) {
+      try {
+        const state = {}
+        for (const item of items) {
+          state[item.name] = { latest: item.latest, publishedAt: item.publishedAt || null }
+        }
+        localStorage.setItem(UPDATE_STATE_KEY, JSON.stringify(state))
+      } catch {}
+    }
+
+    function isOfficialBundle(row) {
+      return row?.official === true
+        || row?.availability === 'installation'
+        || String(row?.name ?? '').startsWith('@deepseek-ai/')
+    }
+
+    function homepageFromSource(source, name) {
+      const text = String(source || '').trim()
+      const gh = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/u.exec(text)
+      if (gh) return `https://github.com/${gh[1]}`
+      if (/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(String(name || ''))) {
+        return `https://www.npmjs.com/package/${name}`
+      }
+      return ''
+    }
+
+    function compareVersions(a, b) {
+      const parse = value => {
+        const raw = String(value || '').replace(/^v/u, '')
+        const [core, pre] = raw.split(/[-+]/u)
+        return { nums: core.split('.').map(part => Number(part) || 0), pre: pre || '' }
+      }
+      const x = parse(a), y = parse(b)
+      for (let i = 0; i < 3; i++) {
+        if (x.nums[i] !== y.nums[i]) return x.nums[i] - y.nums[i]
+      }
+      if (x.pre === y.pre) return 0
+      if (!x.pre) return 1
+      if (!y.pre) return -1
+      return x.pre.localeCompare(y.pre, undefined, { numeric: true, sensitivity: 'base' })
+    }
+
+    function versionSatisfies(version, range) {
+      const text = String(range || '').trim()
+      if (!text || text === '*') return true
+      return text.split(/\s*\|\|\s*/u).some(part =>
+        part.trim().split(/\s+/u).filter(Boolean).every(token => {
+          const match = /^(>=|<=|>|<|\^|~|=)?(.+)$/u.exec(token)
+          if (!match) return false
+          const op = match[1] || '='
+          const base = match[2]
+          const diff = compareVersions(version, base)
+          if (op === '>=') return diff >= 0
+          if (op === '<=') return diff <= 0
+          if (op === '>') return diff > 0
+          if (op === '<') return diff < 0
+          if (op === '^') {
+            if (diff < 0) return false
+            const major = Number(String(base).replace(/^v/u, '').split('.')[0]) || 0
+            return major === 0 ? true : Number(String(version).split('.')[0]) === major
+          }
+          if (op === '~') {
+            if (diff < 0) return false
+            const seg = String(base).replace(/^v/u, '').split('.')
+            return seg.length < 2 || Number(String(version).split('.')[1]) === Number(seg[1])
+          }
+          return diff === 0
+        }))
+    }
+
+    async function npmPackageInfo(name) {
+      const empty = { date: '', version: '', requirement: '', incompatible: false }
+      const text = String(name || '')
+      if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(text)) return empty
+      const encoded = text.startsWith('@') ? `@${encodeURIComponent(text.slice(1))}` : encodeURIComponent(text)
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null
+      try {
+        const res = await fetch(`https://registry.npmjs.org/${encoded}`, { signal: controller?.signal })
+        if (!res.ok) return empty
+        const data = await res.json()
+        const latest = data?.['dist-tags']?.latest
+        const info = latest && data?.versions?.[latest] ? data.versions[latest] : null
+        const date = latest && typeof data?.time?.[latest] === 'string' ? data.time[latest].slice(0, 10) : ''
+        const version = typeof latest === 'string' ? latest : ''
+        const ranges = []
+        if (typeof info?.engines?.dsh === 'string') ranges.push(info.engines.dsh)
+        for (const range of ranges) {
+          if (!versionSatisfies('0.4.0-rc.1', range)) return { date, version, requirement: range, incompatible: true }
+        }
+        return { date, version, requirement: '', incompatible: false }
+      } catch {
+        return empty
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
 
     function sessionDeletePath(path) {
       try {
@@ -1830,6 +1998,571 @@ window.__ModuleLoader__.load({
             }, '试听'))))
     }
 
+    function CatalogPanelIcon() {
+      return h('svg', {
+        width: 18,
+        height: 18,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('rect', { x: 3, y: 3, width: 7, height: 7, rx: 1.5 }),
+      h('rect', { x: 14, y: 3, width: 7, height: 7, rx: 1.5 }),
+      h('rect', { x: 3, y: 14, width: 7, height: 7, rx: 1.5 }),
+      h('rect', { x: 14, y: 14, width: 7, height: 7, rx: 1.5 }))
+    }
+
+    function CatalogPanel({ config, manager }) {
+      const region = useSynced(config?.catalogRegion, CATALOG_DEFAULT_REGION)
+      const [rows, setRows] = useState([])
+      const [installed, setInstalled] = useState(new Map())
+      const [tab, setTab] = useState('catalog')
+      const [checked, setChecked] = useState(false)
+      const [query, setQuery] = useState('')
+      const [category, setCategory] = useState('')
+      const [sort, setSort] = useState('stars')
+      const [sortDir, setSortDir] = useState('desc')
+      const [compat, setCompat] = useState({})
+      const [releaseDates, setReleaseDates] = useState({})
+      const releaseScanRef = useRef({ queued: new Set() })
+      const [hideIncompatible, setHideIncompatible] = useState(true)
+      const [checking, setChecking] = useState(false)
+      const [updating, setUpdating] = useState({})
+      const [loading, setLoading] = useState(false)
+      const [error, setError] = useState('')
+      const [lastLog, setLastLog] = useState(null)
+      const logEvent = useCallback(text => setLastLog({ at: Date.now(), text }), [])
+      const [catalogState, setCatalogState] = useState(null)
+      const [busyName, setBusyName] = useState(null)
+
+      const loadCatalog = useCallback(async (refresh) => {
+        setLoading(true)
+        setError('')
+        try {
+          const data = await catalogApi(refresh ? '/list?refresh=1' : '/list')
+          setRows(Array.isArray(data.rows) ? data.rows : [])
+          setCatalogState({
+            fetchedAt: data.fetchedAt,
+            stale: data.stale,
+            count: data.rows?.length ?? 0,
+            region: data.region || region,
+            categories: data.categories || {},
+            error: data.error,
+          })
+          logEvent(`目录已加载：${data.rows?.length ?? 0} 条${data.stale ? '（旧缓存）' : ''}`)
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+          logEvent('目录加载失败')
+        } finally {
+          setLoading(false)
+        }
+      }, [logEvent, region])
+
+      const saveRegion = async (next) => {
+        if (next === region || loading) return
+        setError('')
+        try {
+          const response = await fetch(CONFIG_URL, {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ catalogRegion: next }),
+          })
+          let data = null
+          try { data = await response.json() } catch {}
+          if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+          logEvent(`已切换到${CATALOG_REGION_LABELS[next]}`)
+          await loadCatalog(true)
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
+      }
+
+      const scanReleaseDates = useCallback(async (targets) => {
+        const queue = targets.filter(row =>
+          !releaseScanRef.current.queued.has(row.name)
+          && !(releaseDates[row.name] || compat[row.name])
+          && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[0-9][^\s]*)?$/iu.test(String(row.spec || row.name)))
+        if (queue.length === 0) return
+        for (const row of queue) releaseScanRef.current.queued.add(row.name)
+        let cursor = 0
+        const worker = async () => {
+          while (cursor < queue.length) {
+            const row = queue[cursor++]
+            const pkg = String(row.spec || row.name).replace(/@[0-9]+\.[0-9]+\.[0-9]+.*$/u, '')
+            const info = await npmPackageInfo(pkg)
+            if (info.date) setReleaseDates(current => ({ ...current, [row.name]: info.date }))
+            if (info.incompatible) {
+              setCompat(current => ({
+                ...current,
+                [row.name]: { phase: 'done', ok: false, incompatible: true, reason: `与当前 DSH 0.4 不兼容：要求 ${info.requirement}` },
+              }))
+            } else if (info.date) {
+              setCompat(current => ({ ...current, [row.name]: { phase: 'done', ok: true, incompatible: false, reason: '' } }))
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
+        for (const row of queue) releaseScanRef.current.queued.delete(row.name)
+      }, [compat, releaseDates])
+
+      const loadInstalled = useCallback(async () => {
+        if (!manager || typeof manager.listBundles !== 'function') {
+          setError('插件管理器不可用')
+          return null
+        }
+        try {
+          const result = await manager.listBundles({})
+          if (result?.ok !== true) throw new Error(result?.error?.message ?? 'listBundles failed')
+          const value = result.value
+          const listed = Array.isArray(value) ? value : Array.isArray(value?.bundles) ? value.bundles : []
+          const entries = []
+          for (const row of listed) {
+            if ((row.installed !== true && row.enabled !== true) || isOfficialBundle(row)) continue
+            const source = `${row.source ?? ''} ${row.install ?? ''}`
+            const manual = /link:|github:|file:/iu.test(source) || (row.update !== undefined && row.update !== 'registry')
+            const meta = row.meta?.description
+            const description = typeof meta === 'string'
+              ? meta
+              : meta && typeof meta === 'object' ? String(meta.zh || meta.en || '')
+                : typeof row.description === 'string' ? row.description : ''
+            const err = row.error ?? null
+            const bad = Array.isArray(err?.incompatible) && err.incompatible.length > 0
+              ? err.incompatible[0]
+              : err?.code === 'incompatible-version' ? err : null
+            const incompatibleReason = bad
+              ? (bad.requirements ? `要求 ${JSON.stringify(bad.requirements)}` : String(bad.message || bad.diagnostic || '与当前 DSH 不兼容'))
+              : ''
+            entries.push({
+              name: row.name,
+              version: row.version ?? null,
+              manual,
+              enabled: row.enabled === true,
+              source: row.source ?? '',
+              install: row.install ?? '',
+              description,
+              incompatible: Boolean(incompatibleReason),
+              incompatibleReason,
+            })
+          }
+          const saved = readUpdateState()
+          setInstalled(new Map(entries.map(row => {
+            const hit = saved[row.name]
+            const hasUpdate = Boolean(
+              hit && hit.latest && row.version
+              && String(hit.latest).localeCompare(String(row.version), undefined, { numeric: true, sensitivity: 'base' }) > 0)
+            return [row.name, {
+              ...row,
+              status: hasUpdate ? 'updatable' : '',
+              latest: hasUpdate ? hit.latest : null,
+              publishedAt: hasUpdate ? hit.publishedAt || null : null,
+            }]
+          })))
+          setChecked(false)
+          setError('')
+          return entries
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+          return null
+        }
+      }, [manager])
+
+      const checkUpdates = useCallback(async () => {
+        if (!manager || typeof manager.listVersions !== 'function') {
+          setError('插件管理器不可用')
+          return
+        }
+        setChecking(true)
+        setError('')
+        logEvent('正在检查更新…')
+        setUpdating({})
+        try {
+          const entries = await loadInstalled()
+          if (entries === null) return
+          const next = new Map(entries.map(row => [row.name, {
+            ...row,
+            status: '',
+            latest: null,
+            publishedAt: null,
+          }]))
+          const names = [...next.keys()]
+          let cursor = 0
+          const worker = async () => {
+            while (cursor < names.length) {
+              const name = names[cursor++]
+              const entry = next.get(name)
+              if (entry.manual || !entry.version) continue
+              const info = await npmPackageInfo(name)
+              let latest = info.version || ''
+              let publishedAt = info.date || null
+              if (!latest) {
+                try {
+                  const versions = await manager.listVersions(name, {})
+                  const list = versions?.value?.versions
+                  const candidate = Array.isArray(list)
+                    ? list.find(item => item && item.deprecated === undefined && item.prerelease !== true) ?? list[0]
+                    : null
+                  latest = candidate?.version || ''
+                  publishedAt = candidate?.publishedAt ? String(candidate.publishedAt).slice(0, 10) : null
+                } catch {}
+              }
+              const comparable = latest && entry.version
+                ? latest.localeCompare(entry.version, undefined, { numeric: true, sensitivity: 'base' })
+                : 0
+              next.set(name, {
+                ...entry,
+                latest: latest || entry.version || null,
+                publishedAt,
+                status: comparable > 0 ? 'updatable' : '',
+              })
+            }
+          }
+          await Promise.all(Array.from({ length: Math.min(4, names.length) }, worker))
+          const updatableRows = [...next.values()].filter(row => row.status === 'updatable')
+          writeUpdateState(updatableRows.map(row => ({ name: row.name, latest: row.latest, publishedAt: row.publishedAt })))
+          setInstalled(next)
+          setChecked(true)
+          logEvent(updatableRows.length > 0 ? `检查更新完成：${updatableRows.length} 项可更新` : '检查更新完成：全部已是最新版')
+        } finally {
+          setChecking(false)
+        }
+      }, [loadInstalled, manager])
+
+      useEffect(() => {
+        void loadCatalog(false)
+        void loadInstalled()
+      }, [loadCatalog, loadInstalled])
+
+      const runAction = async (payload, label) => {
+        if (!manager) { setError('插件管理器不可用'); return }
+        setBusyName(payload.name || payload.spec || '*')
+        setError('')
+        const trackUpdate = payload.action === 'update' && Boolean(payload.name)
+        if (trackUpdate) {
+          setUpdating({ [payload.name]: 'running' })
+          logEvent(`正在更新 ${payload.name}…`)
+        }
+        try {
+          let result
+          if (payload.action === 'install') {
+            const inspected = await manager.inspect(payload.spec, {})
+            if (inspected?.ok !== true) throw new Error(inspected?.error?.message ?? 'inspect failed')
+            if (inspected.value?.status === 'refused') throw new Error(inspected.value.reason ?? '安装被拒绝')
+            result = await manager.installBundle(payload.spec, {})
+          } else if (payload.action === 'update') {
+            result = await manager.updateBundle(payload.name, payload.version, {})
+          } else if (payload.action === 'enable' || payload.action === 'disable') {
+            result = await manager.setBundleEnabled(payload.name, payload.action === 'enable')
+          } else {
+            result = await manager.removeBundle(payload.name)
+          }
+          if (result?.ok !== true) throw new Error(result?.error?.message ?? `${label}失败`)
+          if (trackUpdate) setUpdating({ [payload.name]: 'done' })
+          logEvent(`${label}完成${trackUpdate ? `：${payload.name}` : ''}`)
+          if (checked) await checkUpdates()
+          else await loadInstalled()
+        } catch (failure) {
+          if (trackUpdate) setUpdating({ [payload.name]: 'error' })
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusyName(null)
+        }
+      }
+
+      const updateAll = async () => {
+        const pending = [...installed.values()].filter(row => row.status === 'updatable')
+        if (pending.length === 0) { logEvent(checked ? '一键更新：没有可更新的插件' : '一键更新：请先检查更新'); return }
+        setBusyName('*')
+        setError('')
+        const initial = {}
+        for (const row of pending) initial[row.name] = 'waiting'
+        setUpdating(initial)
+        const done = []
+        for (let index = 0; index < pending.length; index++) {
+          const row = pending[index]
+          setUpdating(current => ({ ...current, [row.name]: 'running' }))
+          logEvent(`一键更新中（${index + 1}/${pending.length}）：${row.name}`)
+          try {
+            const result = await manager.updateBundle(row.name, row.latest, {})
+            if (result?.ok !== true) throw new Error(result?.error?.message ?? 'update failed')
+            setUpdating(current => ({ ...current, [row.name]: 'done' }))
+            done.push(row.name)
+          } catch (failure) {
+            setUpdating(current => ({ ...current, [row.name]: 'error' }))
+            setError(`${row.name}: ${failure instanceof Error ? failure.message : String(failure)}`)
+            break
+          }
+        }
+        logEvent(done.length > 0 ? `一键更新完成（${done.length}/${pending.length}）：${done.join('、')}` : '一键更新未成功')
+        setBusyName(null)
+        await checkUpdates()
+      }
+
+      const categoryLabels = catalogState?.categories ?? {}
+      const catalogByName = new Map(rows.map(row => [row.name, row]))
+      const categories = Array.from(new Set(rows.map(row => row.category).filter(Boolean)))
+        .sort((a, b) => (categoryLabels[a] || a).localeCompare(categoryLabels[b] || b, 'zh-Hans-CN'))
+        .slice(0, 16)
+      const needle = query.trim().toLowerCase()
+      const visibleAll = rows
+        .filter(row => !category || row.category === category)
+        .filter(row => {
+          if (!needle) return true
+          return `${row.name} ${row.owner || ''} ${catalogDescription(row.description)}`.toLowerCase().includes(needle)
+        })
+        .sort((a, b) => {
+          const dir = sortDir === 'asc' ? 1 : -1
+          if (sort === 'name') return String(a.name).localeCompare(String(b.name)) * dir
+          if (sort === 'downloads') return (Number(a.downloads || 0) - Number(b.downloads || 0)) * dir
+          if (sort === 'added') {
+            return String(releaseDates[a.name] || a.added || '').localeCompare(String(releaseDates[b.name] || b.added || '')) * dir
+          }
+          return (Number(a.stars || 0) - Number(b.stars || 0)) * dir
+        })
+        .slice(0, 120)
+      const visible = hideIncompatible
+        ? visibleAll.filter(row => !compat[row.name]?.incompatible)
+        : visibleAll
+      const visibleKeys = visibleAll.slice(0, 40).map(row => row.name).join('\n')
+      useEffect(() => {
+        if (tab === 'catalog') {
+          void scanReleaseDates(visibleAll.slice(0, 60))
+        }
+      }, [visibleKeys, tab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+      const badge = (text, tone) => h('span', {
+        style: {
+          padding: '2px 6px', borderRadius: 4, fontSize: 11,
+          color: tone === 'accent' ? UI.accent : tone === 'danger' ? UI.danger : UI.muted,
+          border: `1px solid ${UI.border}`,
+        },
+      }, text)
+
+      return h('div', {
+        style: {
+          height: '100%',
+          minHeight: 0,
+          flex: '1 1 auto',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          boxSizing: 'border-box',
+          padding: 16,
+          paddingBottom: 32,
+          maxWidth: 980,
+          color: UI.text,
+          fontSize: 13,
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 24, flexWrap: 'wrap' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+            h('h2', { style: { margin: 0, fontSize: 18, fontWeight: 600 } }, '精简插件市场'),
+            tab === 'installed'
+              ? h('button', {
+                type: 'button',
+                style: SMALL_BUTTON_STYLE,
+                disabled: busyName !== null,
+                onClick: () => { void checkUpdates() },
+              }, '检查更新')
+              : h('button', {
+                type: 'button',
+                style: SMALL_BUTTON_STYLE,
+                disabled: loading,
+                onClick: () => { void loadCatalog(true) },
+              }, loading ? '加载中…' : '刷新目录'),
+            tab === 'installed'
+              ? h('button', {
+                type: 'button',
+                style: SMALL_BUTTON_STYLE,
+                disabled: busyName !== null || ![...installed.values()].some(row => row.status === 'updatable'),
+                onClick: () => { void updateAll() },
+              }, '一键更新')
+              : null),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('button', {
+              type: 'button',
+              style: { ...SMALL_BUTTON_STYLE, borderColor: tab === 'catalog' ? UI.accent : UI.border },
+              onClick: () => { setTab('catalog'); setError(''); void loadInstalled() },
+            }, '目录'),
+            h('button', {
+              type: 'button',
+              style: { ...SMALL_BUTTON_STYLE, borderColor: tab === 'installed' ? UI.accent : UI.border },
+              onClick: () => { setTab('installed'); setQuery(''); setCategory(''); setError(''); void loadInstalled() },
+            }, `已安装 (${installed.size})`),
+            h('select', {
+              value: region,
+              disabled: loading,
+              'aria-label': '插件目录来源',
+              title: '插件目录来源',
+              style: SELECT_STYLE,
+              onChange: event => { void saveRegion(event.currentTarget.value) },
+            },
+            h('option', { value: 'global' }, '全球'),
+            h('option', { value: 'china' }, '中国大陆')))),
+        error
+          ? h('div', { style: { margin: '8px 0', fontSize: 12, color: UI.danger, minHeight: 18 } }, error)
+          : h('div', { style: { margin: '8px 0', fontSize: 12, color: UI.muted, minHeight: 18, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+            h('span', {}, tab === 'catalog'
+              ? (catalogState
+                ? `${catalogState.count} 条目录${catalogState.stale ? '（缓存可能过期）' : ''} · 显示 ${visible.length} 条${query ? ` · 关键词 ${query}` : ''}${category ? ` · 分类 ${categoryLabels[category] || category}` : ''}`
+                : '正在加载目录…')
+              : `已安装 ${installed.size} 个插件`),
+            h('span', {}, formatLog(lastLog))),
+        catalogState?.stale && catalogState.error
+          ? h('div', { style: { margin: '4px 0 8px', fontSize: 12, color: UI.danger } }, `刷新失败，显示上次缓存：${catalogState.error}`)
+          : null,
+        tab === 'catalog'
+          ? h('div', { key: 'catalog', 'data-catalog-tab': 'catalog' },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
+          h('input', {
+            type: 'search',
+            placeholder: '搜索插件名称、作者或简介…',
+            value: query,
+            onChange: event => setQuery(String(event.target?.value ?? '')),
+            style: { flex: '1 1 260px', height: 28, lineHeight: '18px', boxSizing: 'border-box', padding: '4px 10px', borderRadius: 6, border: `1px solid ${UI.border}`, background: 'transparent', color: UI.text, fontSize: 12 },
+          }),
+          h('select', { value: sort, onChange: event => setSort(event.currentTarget.value), style: SELECT_STYLE },
+            h('option', { value: 'stars' }, '按 Star'),
+            h('option', { value: 'downloads' }, '按下载量'),
+            h('option', { value: 'name' }, '按名称'),
+            h('option', { value: 'added' }, '按更新时间')),
+          h('button', {
+            type: 'button',
+            style: SMALL_BUTTON_STYLE,
+            onClick: () => { setSortDir(sortDir === 'desc' ? 'asc' : 'desc') },
+          }, sortDir === 'desc' ? '降序 ↓' : '升序 ↑'),
+          h('button', {
+            type: 'button',
+            style: { ...SMALL_BUTTON_STYLE, borderColor: hideIncompatible ? UI.accent : UI.border },
+            onClick: () => { setHideIncompatible(!hideIncompatible) },
+          }, hideIncompatible ? '显示不兼容' : '隐藏不兼容')),
+        categories.length > 0
+          ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
+            h('button', {
+              key: '__all__',
+              type: 'button',
+              style: { ...SMALL_BUTTON_STYLE, borderColor: category === '' ? UI.accent : UI.border },
+              onClick: () => { setCategory('') },
+            }, '全部'),
+            ...categories.map(item => h('button', {
+              key: item,
+              type: 'button',
+              style: { ...SMALL_BUTTON_STYLE, borderColor: category === item ? UI.accent : UI.border },
+              onClick: () => { setCategory(category === item ? '' : item) },
+            }, categoryLabels[item] || item)))
+          : null,
+        ...visible.map(row => {
+          const inst = installed.get(row.name) || installed.get(String(row.name).split('#').pop())
+          const busy = busyName !== null && (busyName === '*' || busyName === row.name)
+          const compatState = compat[row.name]
+          const blocked = compatState?.phase === 'done' && compatState.incompatible === true
+          return h('div', {
+            key: row.name,
+            style: { padding: '10px 12px', marginBottom: 8, borderRadius: 8, border: `1px solid ${blocked ? UI.danger : UI.border}`, background: UI.surface },
+          },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+            h('div', { style: { flex: '1 1 320px', minWidth: 0 } },
+              h('div', { style: { fontWeight: 600, fontSize: 14 } }, row.name, ' ',
+                row.version ? h('span', { style: { color: UI.muted, fontSize: 11, fontWeight: 400 } }, `v${row.version}`) : null,
+                row.owner ? h('span', { style: { color: UI.muted, fontSize: 11, fontWeight: 400, marginLeft: 8 } }, `by ${row.owner}`) : null,
+                row.url ? h('a', {
+                  href: row.url,
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  style: { color: UI.accent, fontSize: 11, fontWeight: 400, marginLeft: 8 },
+                }, '主页') : null),
+              h('div', { style: { color: UI.muted, fontSize: 12, margin: '4px 0' } }, catalogDescription(row.description)),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                row.category ? badge(categoryLabels[row.category] || row.category) : null,
+                row.stars ? badge(`★ ${catalogCount(row.stars)}`) : null,
+                row.downloads ? badge(`↓ ${catalogCount(row.downloads)}`) : null,
+                releaseDates[row.name]
+                  ? badge(`更新于 ${releaseDates[row.name]}`)
+                  : row.added ? badge(`收录 ${String(row.added).slice(0, 10)}`) : null,
+                inst ? badge('已安装') : null,
+                blocked
+                  ? badge(`不兼容当前 DSH · ${String(compatState.reason || '').replace(/^与当前 DSH 0\.4 不兼容：/u, '')}`, 'danger')
+                  : null,
+                row.engines?.dsh ? badge(`DSH ${row.engines.dsh}`) : null)),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', alignSelf: 'flex-start', flex: '0 0 auto', flexWrap: 'wrap' } },
+              !inst
+                ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
+                  h('button', {
+                    type: 'button',
+                    style: SMALL_BUTTON_STYLE,
+                    disabled: busy || blocked || !(row.spec || row.name),
+                    title: blocked ? '与当前 DSH 不兼容' : '',
+                    onClick: () => { void runAction({ action: 'install', spec: row.spec || row.name }, '安装') },
+                  }, busy ? '处理中…' : '安装'))
+                : badge('已安装'))))
+        })) : h('div', { key: 'installed', 'data-catalog-tab': 'installed' },
+          Object.keys(updating).length > 0
+            ? h('div', { style: { margin: '0 0 12px', fontSize: 12, color: UI.muted, lineHeight: 1.6 } },
+              ...['waiting', 'running', 'done', 'error'].map(phase => {
+                const names = Object.entries(updating).filter(([, value]) => value === phase).map(([name]) => name)
+                const label = { waiting: '待更新', running: '更新中', done: '已更新', error: '失败' }[phase]
+                return names.length > 0
+                  ? h('div', { key: phase, style: phase === 'error' ? { color: UI.danger } : undefined }, `${label}：${names.join('、')}`)
+                  : null
+              }))
+            : null,
+          ...[...installed.values()].sort((a, b) => String(a.name).localeCompare(String(b.name))).map(row => {
+            const busy = busyName !== null && (busyName === '*' || busyName === row.name)
+            const detail = catalogByName.get(row.name) || catalogByName.get(String(row.name).split('#').pop())
+            const description = catalogDescription(detail?.description) || row.description || '暂无插件说明'
+            const homepage = detail?.url || homepageFromSource(row.source || row.install, row.name)
+            const updateState = updating[row.name]
+            const updateLabel = updateState === 'running'
+              ? '更新中…'
+              : updateState === 'done' ? '已更新'
+                : row.status === 'updatable' ? `可更新到 ${row.latest}` : ''
+            return h('div', {
+              key: row.name,
+              style: { padding: '10px 12px', marginBottom: 8, borderRadius: 8, border: `1px solid ${row.incompatible ? UI.danger : UI.border}`, background: UI.surface },
+            },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+              h('div', { style: { flex: '1 1 300px', minWidth: 0 } },
+                h('div', { style: { fontWeight: 600, fontSize: 14 } }, row.name, ' ',
+                  row.version ? h('span', { style: { color: UI.muted, fontSize: 11, fontWeight: 400 } }, `v${row.version}`) : null,
+                  detail?.owner ? h('span', { style: { color: UI.muted, fontSize: 11, fontWeight: 400, marginLeft: 8 } }, `by ${detail.owner}`) : null,
+                  homepage ? h('a', { href: homepage, target: '_blank', rel: 'noreferrer', style: { color: UI.accent, fontSize: 11, fontWeight: 400, marginLeft: 8 } }, '主页') : null),
+                description ? h('div', { style: { color: UI.muted, fontSize: 12, margin: '4px 0' } }, description) : null,
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+                  row.incompatible
+                    ? badge(`不兼容当前 DSH · 要求 ${row.incompatibleReason || '未知版本范围'}`, 'danger')
+                    : null,
+                  row.publishedAt ? badge(`最新版发布于 ${row.publishedAt}`) : null)),
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', alignSelf: 'flex-start', flex: '0 0 auto', flexWrap: 'wrap' } },
+                updateLabel
+                  ? h('button', {
+                    type: 'button',
+                    style: row.status === 'updatable' || updateState === 'running'
+                      ? BLUE_BUTTON_STYLE
+                      : { ...BLUE_BUTTON_STYLE, opacity: 0.6 },
+                    disabled: busy || row.incompatible || row.status !== 'updatable',
+                    onClick: () => { void runAction({ action: 'update', name: row.name, version: row.latest }, '更新') },
+                  }, updateLabel)
+                  : null,
+                h('button', {
+                  type: 'button',
+                  style: row.enabled
+                    ? { ...SMALL_BUTTON_STYLE, background: UI.primaryFill, color: UI.primaryText, borderColor: UI.primaryFill }
+                    : SMALL_BUTTON_STYLE,
+                  disabled: busy,
+                  onClick: () => { void runAction({ action: row.enabled ? 'disable' : 'enable', name: row.name }, row.enabled ? '停用' : '启用') },
+                }, row.enabled ? '停用' : '启用'),
+                h('button', {
+                  type: 'button',
+                  style: { ...SMALL_BUTTON_STYLE, color: UI.danger },
+                  disabled: busy,
+                  onClick: () => { void runAction({ action: 'uninstall', name: row.name }, '卸载') },
+                }, '卸载'))))
+          })))
+    }
+
     function createSettingsPage(config, gitT) {
       return function SettingsPage() {
         const soundDone = useSynced(config?.notifySoundDone, SOUND_DEFAULTS.notifySoundDone)
@@ -1960,7 +2693,7 @@ window.__ModuleLoader__.load({
           h(GitSettingsSection, { t: gitT }),
           h('hr', { style: HR_STYLE }),
           sectionTitle('其它'),
-          ...['自动最大宽度', '标题栏重启', '会话删除'].map(label => h('div', {
+          ...['自动最大宽度', '标题栏重启', '会话删除', '精简插件市场'].map(label => h('div', {
             key: label,
             style: { margin: '6px 0', color: UI.muted, fontSize: 12 },
           }, `${label} · 已启用`)))
@@ -1968,7 +2701,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiSession:sessionStatus', 'contextMenus'],
+      inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiSession:sessionStatus', 'contextMenus', 'remote', 'remote.pluginManager'],
       apply(ctx, config) {
         const cfg = config || {}
         const sessionRef = { current: null }
@@ -2025,6 +2758,25 @@ window.__ModuleLoader__.load({
         start('auto width', () => startAutoWidth())
         start('titlebar restart', () => startRestartTitlebar(() => sessionRef.current))
         start('session delete', () => startSessionDelete(ctx))
+        start('plugin catalog panel', () => {
+          const disposers = [
+            ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+              name: 'sidebar.panellist',
+              id: CATALOG_PANEL_ID,
+              order: 2,
+              label: () => '精简插件市场',
+            }, CatalogPanelIcon)),
+            ctx.slots.inject('main', () => ctx.slots.register({
+              name: 'main',
+              key: CATALOG_PANEL_ID,
+            }, props => h(CatalogPanel, { ...props, config: cfg, manager: ctx.remote?.pluginManager }))),
+          ]
+          return () => {
+            for (const dispose of disposers.reverse()) {
+              try { dispose() } catch {}
+            }
+          }
+        })
       },
       __internals: {
         computeSoundTransitions,

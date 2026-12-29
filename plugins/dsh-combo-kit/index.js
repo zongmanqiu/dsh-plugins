@@ -1,5 +1,7 @@
 import * as restartFeature from './restart.js'
 import * as gitSyncFeature from './git-sync.js'
+import * as catalogFeature from './plugin-catalog.js'
+import * as catalogCore from './catalog-core.js'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -26,6 +28,7 @@ const GIT_FIELDS = [
 const DEFAULT_CONFIG = {
   ...SOUND_FIELDS,
   notifyVolume: SOUND_VOLUME_RANGE.default,
+  catalogRegion: catalogCore.DEFAULT_CATALOG_REGION,
   autoSync: false,
   everyDays: 1,
   repoUrl: '',
@@ -61,6 +64,8 @@ function validateUiPatch(patch) {
         throw new Error(`${key} has an unsupported sound choice`)
       }
       result[key] = value
+    } else if (key === 'catalogRegion') {
+      result[key] = catalogCore.validateCatalogRegion(value)
     } else {
       throw new Error(`unsupported setting "${key}"`)
     }
@@ -107,6 +112,7 @@ const Config = Schema ? Schema.object({
   notifySoundFailed: soundField('notifySoundFailed', '任务失败提示音：off / soft / chime / bell / urgent（可在设置页选择并试听）'),
   notifySoundAttention: soundField('notifySoundAttention', '需要你操作提示音：off / soft / chime / bell / urgent（可在设置页选择并试听）'),
   notifyVolume: Schema.number().default(SOUND_VOLUME_RANGE.default).volatile().description('提示音总音量：50–200（默认 100，试听与通知共用）'),
+  catalogRegion: Schema.string().default(catalogCore.DEFAULT_CATALOG_REGION).volatile().description('精简插件市场的目录区域：global 或 china'),
   autoSync: Schema.boolean().role('switch').default(false).description('启用每 X 天自动同步（原 Git 同步行为）'),
   everyDays: Schema.number().default(1).description('自动同步间隔天数（1 至 30）'),
   repoUrl: Schema.string().default('').description('私有 Git 仓库 HTTPS 地址，不包含令牌'),
@@ -322,6 +328,12 @@ export function apply(ctx, config) {
 
   // Mount Git synchronously so its /dsh-git-sync/api/* routes exist before the
   // immediately-loaded client opens the settings page (avoids transient 404).
+  try {
+    ctx.plugin(catalogFeature, { catalogRegion: readValue(raw.catalogRegion, catalogCore.DEFAULT_CATALOG_REGION) })
+  } catch (error) {
+    warn('dsh-combo-kit: feature "pluginCatalog" mount failed', error)
+  }
+
   try {
     ctx.plugin(gitSyncFeature, extractGitConfig(raw))
   } catch (error) {

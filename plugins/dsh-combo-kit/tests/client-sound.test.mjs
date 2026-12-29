@@ -145,7 +145,7 @@ test('the client exposes one unified settings page, three sound previews and the
   assert.doesNotMatch(source, /enable(AutoWidth|Notify|Restart|SessionDelete|GitSync)/)
 })
 
-test('the settings page is terse, separated by dividers and has three Other notes instead of switches', () => {
+test('the settings page is terse, separated by dividers and has four Other notes instead of switches', () => {
   const start = source.indexOf('function createSettingsPage')
   assert.ok(start > 0)
   const promptIndex = source.indexOf("sectionTitle('提示音')", start)
@@ -173,7 +173,7 @@ test('the settings page is terse, separated by dividers and has three Other note
     assert.ok(!source.includes(removed), `removed comment/label still present: ${removed}`)
   }
   assert.match(source, /\$\{label\} · 已启用/)
-  assert.match(source, /\['自动最大宽度', '标题栏重启', '会话删除'\]/)
+  assert.match(source, /\['自动最大宽度', '标题栏重启', '会话删除', '精简插件市场'\]/)
   assert.doesNotMatch(source, /function ToggleRow|type: 'checkbox'.*自动最大宽度|watchValue\(/)
   assert.match(source, /SOUND_OPTIONS = \['off', 'soft', 'chime', 'bell', 'urgent'\]/)
 })
@@ -210,7 +210,7 @@ test('floating batch bar and undo notice follow DSH theme tokens in both themes'
   assert.match(source, /elevation: 'var\(--dsw-elevation-prominent/)
   assert.doesNotMatch(source, /--dsw-alias-bg-elevated|#2a2a2e/)
   assert.doesNotMatch(source, /background: primary \? '#141619'/)
-  assert.equal((source.match(/background: UI\.surface/g) ?? []).length, 2, 'batch bar and notice both use the themed surface')
+  assert.equal((source.match(/background: UI\.surface/g) ?? []).length, 4, 'batch bar, notice and both catalog/installed card lists use the themed surface')
 })
 
 test('all features start unconditionally when the client applies', () => {
