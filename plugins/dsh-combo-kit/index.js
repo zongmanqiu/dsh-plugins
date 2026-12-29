@@ -1,4 +1,5 @@
 import * as restartFeature from './restart.js'
+import * as gitSyncFeature from './git-sync.js'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -319,17 +320,18 @@ export function apply(ctx, config) {
     } catch {}
   }
 
+  // Mount Git synchronously so its /dsh-git-sync/api/* routes exist before the
+  // immediately-loaded client opens the settings page (avoids transient 404).
+  try {
+    ctx.plugin(gitSyncFeature, extractGitConfig(raw))
+  } catch (error) {
+    warn('dsh-combo-kit: feature "gitSync" mount failed', error)
+  }
+
   const supervisor = createFeatureSupervisor({
     ctx,
     warn,
     definitions: [
-      {
-        id: 'gitSync',
-        load: async () => ({
-          plugin: await import('./git-sync.js'),
-          config: extractGitConfig(raw),
-        }),
-      },
       {
         id: 'sessionDelete',
         load: async () => ({

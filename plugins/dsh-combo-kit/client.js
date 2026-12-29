@@ -1401,13 +1401,8 @@ window.__ModuleLoader__.load({
       inProgress: 'In progress',
       none: '-',
     }
-    const GIT_API = (() => {
-      try {
-        return new URL('dsh-git-sync/api', new URL('.', document.baseURI)).pathname.replace(/\/+$/, '')
-      } catch {
-        return '/dsh-git-sync/api'
-      }
-    })()
+    const GIT_API = '/dsh-git-sync/api'
+    const GIT_API_RETRY_MS = [150, 350, 700]
 
     async function gitApi(path, method, body) {
       const options = { method, credentials: 'same-origin' }
@@ -1415,12 +1410,18 @@ window.__ModuleLoader__.load({
         options.headers = { 'content-type': 'application/json' }
         options.body = JSON.stringify(body)
       }
-      const response = await fetch(`${GIT_API}/${path}`, options)
-      const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }))
-      if (!response.ok || data.ok === false) {
-        throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { code: data.code })
+      for (let attempt = 0; ; attempt += 1) {
+        const response = await fetch(`${GIT_API}/${path}`, options)
+        if (method === 'GET' && response.status === 404 && attempt < GIT_API_RETRY_MS.length) {
+          await new Promise(resolve => setTimeout(resolve, GIT_API_RETRY_MS[attempt]))
+          continue
+        }
+        const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }))
+        if (!response.ok || data.ok === false) {
+          throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { code: data.code })
+        }
+        return data
       }
-      return data
     }
 
     function gitFormatSize(stat) {
@@ -1866,6 +1867,8 @@ window.__ModuleLoader__.load({
         projectLabel,
         groupTrashRows,
         createBatchSelectionScene,
+        gitApi,
+        GIT_API,
       },
     }
   },
