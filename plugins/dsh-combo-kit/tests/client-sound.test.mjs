@@ -129,6 +129,10 @@ test('the client exposes one unified settings page, three sound previews and the
   assert.equal((source.match(/ctx\.slots\.inject\('settings\.section'/g) ?? []).length, 1)
   assert.match(source, /'DSH 综合套件'/)
   assert.match(source, /移入回收站/)
+  assert.match(source, /applySessionDelete\('delete', ids, true\)/)
+  assert.match(source, /会话仍有活动（运行中的对话、后台作业、定时任务或关联子会话）/)
+
+  assert.match(source, /showNotice\(\{ text: `\$\{prefix\}\$\{reason\}/)
   assert.match(source, /\/api\/dsh-session-delete-api/)
   assert.match(source, /x-dsh-session-delete-attachments/)
   assert.match(source, /session-menu/)

@@ -2,9 +2,10 @@ import zlib from "node:zlib";
 import path, { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, open as open$1, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
-import Schema from "@deepseek-ai/schemastery";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { Worker } from "node:worker_threads";
 // src/shared/failure-text.ts
@@ -17118,10 +17119,21 @@ function createDispatcher(deps, options) {
 		invalidate
 	};
 	const withProgress = createProgressScope();
-	/** 到达序串行链：`tail` 永不 reject（任务失败留在交回给请求的那个 promise 上），一次失败不卡死链。 */
+	/** 到达序串行链：`tail` 永不 reject；单步加 45s 硬超时，避免某个挂起的写把后续所有请求永久堵死。 */
 	let tail = Promise.resolve();
-	const throughChain = (task) => {
-		const started = tail.then(task);
+	const CHAIN_TIMEOUT_MS = 45000;
+	const throughChain = (task, label) => {
+		const started = tail.then(async () => {
+			let timer;
+			const timeout = new Promise((_resolve, reject) => {
+				timer = setTimeout(() => reject(new Error(`会话删除服务处理超时（45 秒）：${label ?? "未知请求"}`)), CHAIN_TIMEOUT_MS);
+			});
+			try {
+				return await Promise.race([task(), timeout]);
+			} finally {
+				clearTimeout(timer);
+			}
+		});
 		tail = started.then(() => void 0, () => void 0);
 		return started;
 	};
@@ -17157,7 +17169,7 @@ function createDispatcher(deps, options) {
 		const result = await withProgress(() => isPure(spec.purity, body) ? task() : throughChain(() => {
 			signal.throwIfAborted();
 			return task();
-		}));
+		}, `${input.method} ${input.rest}`));
 		if (spec.response === "binary") return {
 			kind: "binary",
 			body: result
@@ -17392,8 +17404,55 @@ function configSchema(live) {
 		maxJsonRefBytes: field(configField("maxJsonRefBytes"))
 	});
 }
-const Config = configSchema(true);
-const plainConfig = configSchema(false);
+/** 宿主 asar 内的 `@deepseek-ai/schemastery` 对 `link:` 安装的插件 ESM 不可解析；
+ *  与 `index.js` 同样按 profile 能力探测，缺席时降级为零依赖内置校验，不让顶层 import 阻断整个服务挂载。 */
+function loadSchemastery() {
+	const candidates = [];
+	if (process.env.DSH_PROFILE_DIR) candidates.push(join(process.env.DSH_PROFILE_DIR, "package.json"));
+	if (process.env.DSH_HOME) candidates.push(join(process.env.DSH_HOME, "profiles", process.env.DSH_PROFILE || "desktop", "package.json"));
+	const userHome = process.env.USERPROFILE || process.env.HOME;
+	if (userHome) candidates.push(join(userHome, ".dsh", "profiles", "desktop", "package.json"));
+	for (const candidate of candidates) {
+		if (!existsSync(candidate)) continue;
+		try { return createRequire(candidate)("@deepseek-ai/schemastery"); } catch {}
+	}
+	try { return createRequire(import.meta.url)("@deepseek-ai/schemastery"); } catch { return null; }
+}
+const Schema = loadSchemastery();
+const Config = Schema ? configSchema(true) : undefined;
+const plainConfig = Schema ? configSchema(false) : null;
+/** 无 Schemastery 时的等价同步校验：整数闭区间、权限联合与布尔开关，缺省取默认值。 */
+function validatePlainConfig(input) {
+	const agentInput = input.agent;
+	const agent = { ...AGENT_OFF };
+	if (agentInput !== void 0 && agentInput !== null) {
+		if (typeof agentInput !== "object" || Array.isArray(agentInput)) return { issues: [{ message: "agent 配置无效" }] };
+		if (agentInput.enabled !== void 0 && agentInput.enabled !== null) {
+			if (typeof agentInput.enabled !== "boolean") return { issues: [{ message: "agent.enabled 需为布尔值" }] };
+			agent.enabled = agentInput.enabled;
+		}
+		for (const key of ["list", "preview", "trash", "restore"]) {
+			const value = agentInput[key];
+			if (value === void 0 || value === null) continue;
+			if (!AGENT_ACCESS.includes(value)) return { issues: [{ message: `agent.${key} 取值无效` }] };
+			agent[key] = value;
+		}
+		const purge = agentInput.purge;
+		if (purge !== void 0 && purge !== null) {
+			if (![...PURGE_ACCESS, "ask"].includes(purge)) return { issues: [{ message: "agent.purge 取值无效" }] };
+			agent.purge = purge === "ask" ? "confirm" : purge;
+		}
+	}
+	const value = { agent };
+	for (const key of ["orphanPreviewLimit", "maxAttachmentBytes", "maxJsonRefBytes"]) {
+		const raw = input[key];
+		if (raw === void 0 || raw === null) { value[key] = DEFAULT_CONFIG[key]; continue; }
+		const { min, max } = CONFIG_LIMITS[key];
+		if (!Number.isInteger(raw) || raw < min || raw > max) return { issues: [{ path: [key], message: configIntegerError(key) }] };
+		value[key] = raw;
+	}
+	return { value };
+}
 function liveRef(value) {
 	return typeof value === "object" && value !== null && Symbol.for("cosmokit.volatile.write") in value;
 }
@@ -17437,7 +17496,7 @@ function normalizeConfig(value, options = {}) {
 		knownInput.agent = knownAgent;
 	}
 	if (unknownKeys.length > 0 && (options.unknownKeys ?? "reject") === "reject") throw new Error(`未知配置项：${unknownKeys[0]}`);
-	const result = plainConfig["~standard"].validate(knownInput);
+	const result = plainConfig === null ? validatePlainConfig(knownInput) : plainConfig["~standard"].validate(knownInput);
 	if (result instanceof Promise) throw new Error("配置校验必须同步完成");
 	if (!("value" in result)) {
 		const first = result.issues[0];

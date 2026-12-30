@@ -84,3 +84,16 @@ test('createBatchSelectionScene supports seed, toggle, Shift range, select all a
   assert.equal(scene.get().selecting, false)
   assert.deepEqual(plain(scene.get().picks), [])
 })
+
+test('session-delete server module loads without host-internal schemastery and reports live admission accurately', () => {
+  const server = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'session-delete.js'), 'utf8')
+  assert.doesNotMatch(server, /^import Schema from ["']@deepseek-ai\/schemastery["']/m)
+  assert.match(server, /function loadSchemastery\(\)/)
+  assert.match(server, /const Config = Schema \? configSchema\(true\) : undefined/)
+  assert.match(server, /const result = plainConfig === null \? validatePlainConfig\(knownInput\) : plainConfig\["~standard"\]\.validate\(knownInput\)/)
+  assert.match(server, /const groupIds = \[sessionId, \.\.\.kids\.map\(\(kid\) => kid\.sessionId\)\];\s*await assertNoLive\(deps\.host, groupIds\)/)
+  assert.match(source, /applySessionDelete\('delete', ids, true\)/)
+  assert.match(source, /会话仍有活动（运行中的对话、后台作业、定时任务或关联子会话）/i)
+  assert.match(source, /setTimeout\(\(\) => controller\.abort\(\), 12000\)/)
+  assert.match(source, /会话删除服务响应超时，请点刷新重试/)
+})

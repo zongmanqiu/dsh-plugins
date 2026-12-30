@@ -933,10 +933,15 @@ window.__ModuleLoader__.load({
         body = JSON.stringify(options.body ?? {})
       }
       let response
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      const timer = controller ? setTimeout(() => controller.abort(), 12000) : null
       try {
-        response = await fetch(sessionDeletePath(path), { method, headers, body, credentials: 'same-origin' })
+        response = await fetch(sessionDeletePath(path), { method, headers, body, credentials: 'same-origin', ...controller ? { signal: controller.signal } : {} })
       } catch (error) {
+        if (controller?.signal.aborted) throw sessionDeleteFailure('会话删除服务响应超时，请点刷新重试')
         throw sessionDeleteFailure(`会话删除服务不可用：${error instanceof Error ? error.message : '网络错误'}`)
+      } finally {
+        if (timer) clearTimeout(timer)
       }
       if (response.status === 401) throw sessionDeleteFailure('需要宿主的 Web 身份，请重新打开 DSH 页面', 'unauthenticated', 401)
       if (response.status === 403) throw sessionDeleteFailure('非受信来源或无权访问', 'untrusted-origin', 403)
@@ -956,13 +961,14 @@ window.__ModuleLoader__.load({
       return payload.value
     }
 
-    async function applySessionDelete(action, ids) {
+    async function applySessionDelete(action, ids, partial = false) {
       const value = await sessionDeleteRequest('/apply', {
         method: 'POST',
         body: { action, ids },
         attachment: action === 'purge',
       })
       if (!Array.isArray(value)) throw sessionDeleteFailure('会话删除服务返回格式异常')
+      if (partial) return value
       const failure = value.find(outcome => outcome && outcome.ok === false)
       if (failure) {
         throw sessionDeleteFailure(failure.error?.message || '会话删除操作失败', failure.error?.code)
@@ -972,7 +978,7 @@ window.__ModuleLoader__.load({
 
     function sessionDeleteError(error) {
       const code = error?.code
-      if (code === 'sessiondelete/live') return '会话正在运行，请先停止后再移入回收站'
+      if (code === 'sessiondelete/live') return '会话仍有活动（运行中的对话、后台作业、定时任务或关联子会话），请先停止后再移入回收站'
       if (code === 'sessiondelete/not-found') return '会话或回收站条目不存在，可能已经被处理'
       if (code === 'sessiondelete/trash-empty') return '回收站已经是空的'
       if (code === 'sessiondelete/project-missing') return '原项目不存在，恢复会放入未分组'
@@ -1191,12 +1197,12 @@ window.__ModuleLoader__.load({
         const ids = items.map(item => item.sessionId)
         scene.setBusy(true)
         try {
-          const outcomes = await applySessionDelete('delete', ids)
+          const outcomes = await applySessionDelete('delete', ids, true)
           const entries = []
-          const failedIds = []
+          const failed = []
           outcomes.forEach((outcome, index) => {
             if (outcome && outcome.ok === false) {
-              failedIds.push(ids[index])
+              failed.push({ id: ids[index], title: items[index].title || '会话', error: outcome.error })
               return
             }
             const value = outcome?.value
@@ -1204,10 +1210,15 @@ window.__ModuleLoader__.load({
               entries.push({ id: value.id ?? value.entryId, title: value.title || items[index].title || '会话' })
             }
           })
-          if (failedIds.length) scene.shrinkToFailures(failedIds)
+          if (failed.length) scene.shrinkToFailures(failed.map(item => item.id))
           else scene.removeSuccesses(ids)
-          if (entries.length) undoEntries(entries, failedIds.length)
-          else if (failedIds.length) showNotice({ text: sessionDeleteError(new Error('移入回收站失败')), durationMs: 5000 })
+          if (failed.length) {
+            const first = failed[0]
+            const reason = sessionDeleteError({ code: first.error?.code, message: first.error?.message })
+            const prefix = failed.length === 1 ? `「${first.title}」无法移入回收站：` : `${failed.length} 条会话无法移入回收站：`
+            showNotice({ text: `${prefix}${reason}`, durationMs: 6000 })
+          }
+          if (entries.length) undoEntries(entries, failed.length)
         } catch (error) {
           console.warn(`[${PLUGIN_ID}] move to trash failed:`, error)
           showNotice({ text: sessionDeleteError(error), durationMs: 5000 })
