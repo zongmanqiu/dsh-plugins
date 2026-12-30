@@ -3,8 +3,44 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useCallback, useRef, useSyncExternalStore } = React
+    const { useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } = React
     const PLUGIN_ID = 'dsh-combo-kit'
+    const RELEASE_INFO_KEY = `${PLUGIN_ID}:release-info`
+    let catalogRowsCache = null
+    let catalogCategoriesCache = {}
+    let releaseInfoMemory = null
+    function readReleaseInfo() {
+      if (releaseInfoMemory) return releaseInfoMemory
+      try {
+        const raw = localStorage.getItem(RELEASE_INFO_KEY)
+        releaseInfoMemory = raw ? JSON.parse(raw) : {}
+        if (!releaseInfoMemory || typeof releaseInfoMemory !== 'object' || Array.isArray(releaseInfoMemory)) releaseInfoMemory = {}
+      } catch {
+        releaseInfoMemory = {}
+      }
+      return releaseInfoMemory
+    }
+    function saveReleaseInfo(info) {
+      releaseInfoMemory = info
+      try { localStorage.setItem(RELEASE_INFO_KEY, JSON.stringify(info)) } catch {}
+    }
+    function prepareCatalogRows(rows) {
+      return rows.map(row => ({
+        ...row,
+        _search: [
+          row.name,
+          row.owner || '',
+          row.spec || '',
+          row.url || '',
+          row.install || '',
+          typeof row.description === 'string' ? row.description : '',
+          row.description?.zh || '',
+          row.description?.en || '',
+        ].join(' ').toLowerCase(),
+        _nameKey: String(row.name).toLowerCase(),
+        _addedKey: String(row.added || ''),
+      }))
+    }
     const SOUND_OPTIONS = ['off', 'soft', 'chime', 'bell', 'urgent']
     const SOUND_LABELS = { off: '关闭', soft: '柔和', chime: '轻快', bell: '清脆', urgent: '急促' }
     const SOUND_DEFAULTS = { notifySoundDone: 'chime', notifySoundFailed: 'urgent', notifySoundAttention: 'bell' }
@@ -2040,20 +2076,29 @@ window.__ModuleLoader__.load({
       const [busyName, setBusyName] = useState(null)
 
       const loadCatalog = useCallback(async (refresh) => {
+        if (!refresh && catalogRowsCache) {
+          setRows(catalogRowsCache)
+          setCatalogState({ fetchedAt: 0, stale: false, count: catalogRowsCache.length, region, categories: catalogCategoriesCache, error: '' })
+          return
+        }
         setLoading(true)
         setError('')
         try {
           const data = await catalogApi(refresh ? '/list?refresh=1' : '/list')
-          setRows(Array.isArray(data.rows) ? data.rows : [])
+          const nextRows = prepareCatalogRows(Array.isArray(data.rows) ? data.rows : [])
+          const nextCategories = data.categories || {}
+          catalogRowsCache = nextRows
+          catalogCategoriesCache = nextCategories
+          setRows(nextRows)
           setCatalogState({
             fetchedAt: data.fetchedAt,
             stale: data.stale,
-            count: data.rows?.length ?? 0,
+            count: nextRows.length,
             region: data.region || region,
-            categories: data.categories || {},
+            categories: nextCategories,
             error: data.error,
           })
-          logEvent(`目录已加载：${data.rows?.length ?? 0} 条${data.stale ? '（旧缓存）' : ''}`)
+          logEvent(`目录已加载：${nextRows.length} 条${data.stale ? '（旧缓存）' : ''}`)
         } catch (failure) {
           setError(failure instanceof Error ? failure.message : String(failure))
           logEvent('目录加载失败')
@@ -2083,32 +2128,66 @@ window.__ModuleLoader__.load({
       }
 
       const scanReleaseDates = useCallback(async (targets) => {
-        const queue = targets.filter(row =>
-          !releaseScanRef.current.queued.has(row.name)
-          && !(releaseDates[row.name] || compat[row.name])
-          && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[0-9][^\s]*)?$/iu.test(String(row.spec || row.name)))
+        const cached = readReleaseInfo()
+        const hitDates = {}
+        const hitRequirements = {}
+        const queue = []
+        for (const row of targets) {
+          const spec = String(row.spec || row.name)
+          if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[0-9][^\s]*)?$/iu.test(spec)) continue
+          const pkg = spec.replace(/@[0-9]+\.[0-9]+\.[0-9]+.*$/u, '')
+          if (cached[pkg]) {
+            if (cached[pkg].date) hitDates[row.name] = cached[pkg].date
+            if (cached[pkg].incompatible) hitRequirements[row.name] = cached[pkg].requirement
+          }
+          else if (!releaseScanRef.current.queued.has(row.name)) queue.push({ row, pkg })
+        }
+        if (Object.keys(hitDates).length > 0) {
+          setReleaseDates(current => ({ ...hitDates, ...current }))
+        }
+        const incompatibleNames = Object.keys(hitRequirements)
+        if (incompatibleNames.length > 0) {
+          setCompat(current => {
+            const next = { ...current }
+            for (const name of incompatibleNames) {
+              if (!next[name]) {
+                next[name] = { phase: 'done', ok: false, incompatible: true, reason: `与当前 DSH 0.4 不兼容：要求 ${hitRequirements[name]}` }
+              }
+            }
+            return next
+          })
+        }
         if (queue.length === 0) return
-        for (const row of queue) releaseScanRef.current.queued.add(row.name)
+        for (const item of queue) releaseScanRef.current.queued.add(item.row.name)
+        const collected = {}
         let cursor = 0
         const worker = async () => {
           while (cursor < queue.length) {
-            const row = queue[cursor++]
-            const pkg = String(row.spec || row.name).replace(/@[0-9]+\.[0-9]+\.[0-9]+.*$/u, '')
+            const { pkg } = queue[cursor++]
             const info = await npmPackageInfo(pkg)
-            if (info.date) setReleaseDates(current => ({ ...current, [row.name]: info.date }))
-            if (info.incompatible) {
-              setCompat(current => ({
-                ...current,
-                [row.name]: { phase: 'done', ok: false, incompatible: true, reason: `与当前 DSH 0.4 不兼容：要求 ${info.requirement}` },
-              }))
-            } else if (info.date) {
-              setCompat(current => ({ ...current, [row.name]: { phase: 'done', ok: true, incompatible: false, reason: '' } }))
+            if (info.date || info.version) {
+              collected[pkg] = { date: info.date, version: info.version, requirement: info.requirement, incompatible: info.incompatible }
             }
           }
         }
         await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
-        for (const row of queue) releaseScanRef.current.queued.delete(row.name)
-      }, [compat, releaseDates])
+        saveReleaseInfo({ ...readReleaseInfo(), ...collected })
+        setReleaseDates(current => {
+          const next = { ...current }
+          for (const { row, pkg } of queue) if (collected[pkg]?.date) next[row.name] = collected[pkg].date
+          return next
+        })
+        setCompat(current => {
+          const next = { ...current }
+          for (const { row, pkg } of queue) {
+            if (collected[pkg]?.incompatible) {
+              next[row.name] = { phase: 'done', ok: false, incompatible: true, reason: `与当前 DSH 0.4 不兼容：要求 ${collected[pkg].requirement}` }
+            }
+          }
+          return next
+        })
+        for (const item of queue) releaseScanRef.current.queued.delete(item.row.name)
+      }, [])
 
       const loadInstalled = useCallback(async () => {
         if (!manager || typeof manager.listBundles !== 'function') {
@@ -2261,10 +2340,21 @@ window.__ModuleLoader__.load({
             result = await manager.removeBundle(payload.name)
           }
           if (result?.ok !== true) throw new Error(result?.error?.message ?? `${label}失败`)
+          const outcome = result?.value
+          if (outcome && typeof outcome === 'object' && (outcome.application === 'failed' || outcome.application === 'cancelled')) {
+            const detail = outcome.error?.message || outcome.error?.diagnostic
+              || (typeof outcome.packageResult?.output === 'string' ? outcome.packageResult.output.trim().slice(-300) : '')
+              || outcome.error?.code || outcome.application
+            throw new Error(`${label}未完成：${detail}`)
+          }
           if (trackUpdate) setUpdating({ [payload.name]: 'done' })
           logEvent(`${label}完成${trackUpdate ? `：${payload.name}` : ''}`)
-          if (checked) await checkUpdates()
-          else await loadInstalled()
+           if (payload.action === 'update') {
+             if (checked) await checkUpdates()
+             else await loadInstalled()
+           } else {
+             await loadInstalled()
+           }
         } catch (failure) {
           if (trackUpdate) setUpdating({ [payload.name]: 'error' })
           setError(failure instanceof Error ? failure.message : String(failure))
@@ -2303,36 +2393,45 @@ window.__ModuleLoader__.load({
       }
 
       const categoryLabels = catalogState?.categories ?? {}
-      const catalogByName = new Map(rows.map(row => [row.name, row]))
-      const categories = Array.from(new Set(rows.map(row => row.category).filter(Boolean)))
+      const catalogByName = useMemo(() => new Map(rows.map(row => [row.name, row])), [rows])
+      const categories = useMemo(() => Array.from(new Set(rows.map(row => row.category).filter(Boolean)))
         .sort((a, b) => (categoryLabels[a] || a).localeCompare(categoryLabels[b] || b, 'zh-Hans-CN'))
-        .slice(0, 16)
-      const needle = query.trim().toLowerCase()
-      const visibleAll = rows
-        .filter(row => !category || row.category === category)
-        .filter(row => {
-          if (!needle) return true
-          return `${row.name} ${row.owner || ''} ${catalogDescription(row.description)}`.toLowerCase().includes(needle)
-        })
-        .sort((a, b) => {
-          const dir = sortDir === 'asc' ? 1 : -1
-          if (sort === 'name') return String(a.name).localeCompare(String(b.name)) * dir
+        .slice(0, 16), [rows, catalogState])
+      const sortedRows = useMemo(() => {
+        const dir = sortDir === 'asc' ? 1 : -1
+        return [...rows].sort((a, b) => {
+          if (sort === 'name') return a._nameKey < b._nameKey ? -dir : a._nameKey > b._nameKey ? dir : 0
           if (sort === 'downloads') return (Number(a.downloads || 0) - Number(b.downloads || 0)) * dir
           if (sort === 'added') {
-            return String(releaseDates[a.name] || a.added || '').localeCompare(String(releaseDates[b.name] || b.added || '')) * dir
+            const av = String(releaseDates[a.name] || a._addedKey || '')
+            const bv = String(releaseDates[b.name] || b._addedKey || '')
+            return av < bv ? -dir : av > bv ? dir : 0
           }
           return (Number(a.stars || 0) - Number(b.stars || 0)) * dir
         })
-        .slice(0, 120)
-      const visible = hideIncompatible
+      }, [rows, sort, sortDir, releaseDates])
+      const visibleAll = useMemo(() => {
+        const needle = query.trim().toLowerCase()
+        return sortedRows
+          .filter(row => !category || row.category === category)
+          .filter(row => !needle || row._search.includes(needle))
+          .slice(0, 60)
+      }, [sortedRows, query, category])
+      const visible = useMemo(() => hideIncompatible
         ? visibleAll.filter(row => !compat[row.name]?.incompatible)
-        : visibleAll
-      const visibleKeys = visibleAll.slice(0, 40).map(row => row.name).join('\n')
+        : visibleAll, [visibleAll, hideIncompatible, compat])
+      const visibleKeys = visibleAll.slice(0, 30).map(row => row.name).join('\n')
       useEffect(() => {
         if (tab === 'catalog') {
-          void scanReleaseDates(visibleAll.slice(0, 60))
+          void scanReleaseDates(visibleAll.slice(0, 30))
         }
       }, [visibleKeys, tab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+      const staleError = catalogState?.stale && catalogState.error
+        ? `刷新失败，显示上次缓存：${catalogState.error === 'This operation was aborted' ? '请求已中断' : catalogState.error}`
+        : ''
+      const noticeText = error || staleError || formatLog(lastLog)
+      const noticeIsError = Boolean(error || staleError)
 
       const badge = (text, tone) => h('span', {
         style: {
@@ -2360,37 +2459,34 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 24, flexWrap: 'wrap' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
             h('h2', { style: { margin: 0, fontSize: 18, fontWeight: 600 } }, '精简插件市场'),
-            tab === 'installed'
-              ? h('button', {
-                type: 'button',
-                style: SMALL_BUTTON_STYLE,
-                disabled: busyName !== null,
-                onClick: () => { void checkUpdates() },
-              }, '检查更新')
-              : h('button', {
-                type: 'button',
-                style: SMALL_BUTTON_STYLE,
-                disabled: loading,
-                onClick: () => { void loadCatalog(true) },
-              }, loading ? '加载中…' : '刷新目录'),
-            tab === 'installed'
-              ? h('button', {
-                type: 'button',
-                style: SMALL_BUTTON_STYLE,
-                disabled: busyName !== null || ![...installed.values()].some(row => row.status === 'updatable'),
-                onClick: () => { void updateAll() },
-              }, '一键更新')
-              : null),
+            h('button', {
+              type: 'button',
+              style: SMALL_BUTTON_STYLE,
+              disabled: loading,
+              onClick: () => { void loadCatalog(true); void loadInstalled() },
+            }, loading ? '加载中…' : '刷新目录'),
+            h('button', {
+              type: 'button',
+              style: SMALL_BUTTON_STYLE,
+              disabled: busyName !== null,
+              onClick: () => { void checkUpdates() },
+            }, '检查更新'),
+            h('button', {
+              type: 'button',
+              style: SMALL_BUTTON_STYLE,
+              disabled: busyName !== null || ![...installed.values()].some(row => row.status === 'updatable'),
+              onClick: () => { void updateAll() },
+            }, '一键更新')),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('button', {
               type: 'button',
               style: { ...SMALL_BUTTON_STYLE, borderColor: tab === 'catalog' ? UI.accent : UI.border },
-              onClick: () => { setTab('catalog'); setError(''); void loadInstalled() },
+              onClick: () => { setTab('catalog'); setError('') },
             }, '目录'),
             h('button', {
               type: 'button',
               style: { ...SMALL_BUTTON_STYLE, borderColor: tab === 'installed' ? UI.accent : UI.border },
-              onClick: () => { setTab('installed'); setQuery(''); setCategory(''); setError(''); void loadInstalled() },
+              onClick: () => { setTab('installed'); setQuery(''); setCategory(''); setError('') },
             }, `已安装 (${installed.size})`),
             h('select', {
               value: region,
@@ -2402,18 +2498,13 @@ window.__ModuleLoader__.load({
             },
             h('option', { value: 'global' }, '全球'),
             h('option', { value: 'china' }, '中国大陆')))),
-        error
-          ? h('div', { style: { margin: '8px 0', fontSize: 12, color: UI.danger, minHeight: 18 } }, error)
-          : h('div', { style: { margin: '8px 0', fontSize: 12, color: UI.muted, minHeight: 18, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
-            h('span', {}, tab === 'catalog'
-              ? (catalogState
-                ? `${catalogState.count} 条目录${catalogState.stale ? '（缓存可能过期）' : ''} · 显示 ${visible.length} 条${query ? ` · 关键词 ${query}` : ''}${category ? ` · 分类 ${categoryLabels[category] || category}` : ''}`
-                : '正在加载目录…')
-              : `已安装 ${installed.size} 个插件`),
-            h('span', {}, formatLog(lastLog))),
-        catalogState?.stale && catalogState.error
-          ? h('div', { style: { margin: '4px 0 8px', fontSize: 12, color: UI.danger } }, `刷新失败，显示上次缓存：${catalogState.error}`)
-          : null,
+        h('div', { style: { margin: '8px 0', fontSize: 12, color: UI.muted, minHeight: 18, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+          h('span', {}, tab === 'catalog'
+            ? (catalogState
+              ? `${catalogState.count} 条目录${catalogState.stale ? '（缓存可能过期）' : ''} · 显示前 ${visible.length} 条`
+              : '正在加载目录…')
+            : `已安装 ${installed.size} 个插件`),
+          h('span', { style: { color: noticeIsError ? UI.danger : UI.muted } }, noticeText)),
         tab === 'catalog'
           ? h('div', { key: 'catalog', 'data-catalog-tab': 'catalog' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
@@ -2460,7 +2551,7 @@ window.__ModuleLoader__.load({
           const compatState = compat[row.name]
           const blocked = compatState?.phase === 'done' && compatState.incompatible === true
           return h('div', {
-            key: row.name,
+            key: `${row.name}::${row.owner || ''}::${row.url || ''}`,
             style: { padding: '10px 12px', marginBottom: 8, borderRadius: 8, border: `1px solid ${blocked ? UI.danger : UI.border}`, background: UI.surface },
           },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
