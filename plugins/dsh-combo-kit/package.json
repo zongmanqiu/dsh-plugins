@@ -1,6 +1,6 @@
 {
   "name": "dsh-combo-kit",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "DSH 综合套件：自动最大宽度、Git 同步、标题栏重启菜单、场景提示音、会话删除与精简插件市场，整合为一个插件。",
   "keywords": [
     "dsh",

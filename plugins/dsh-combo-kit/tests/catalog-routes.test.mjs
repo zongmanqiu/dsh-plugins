@@ -81,3 +81,21 @@ test('isSameOrigin accepts local same-origin requests and rejects cross-site', (
   assert.equal(isSameOrigin({ headers: { host: '127.0.0.1:15457', 'sec-fetch-site': 'cross-site' } }), false)
   assert.equal(isSameOrigin({ headers: { host: '127.0.0.1:15457', origin: 'https://evil.example' } }), false)
 })
+
+test('non-refresh reads never fetch over the network, even after TTL expires', async () => {
+  const env = makeEnv()
+  try {
+    const first = await env.list({})
+    assert.equal(first.status, 200)
+    assert.equal(env.calls.length, 1)
+    const later = createCatalogHandler({ core, fetchJson: env.fetchJson, homeDir: env.homeDir, region: 'global', now: () => Date.now() + 10 * 24 * 60 * 60 * 1000 })
+    const cached = await later({})
+    assert.equal(cached.body.stale, false)
+    assert.equal(env.calls.length, 1, 'entering the market must not auto-refresh')
+    const refreshed = await later({ refresh: true })
+    assert.equal(refreshed.status, 200)
+    assert.equal(env.calls.length, 2, 'only explicit refresh fetches')
+  } finally {
+    rmSync(env.homeDir, { recursive: true, force: true })
+  }
+})

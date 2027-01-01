@@ -7,12 +7,103 @@
  */
 
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import * as catalogCore from './catalog-core.js'
 
 export const name = 'dsh-combo-kit-catalog'
 export const CATALOG_API_BASE = '/dsh-combo-kit/api/catalog'
 const FETCH_TIMEOUT_MS = 30_000
+
+function normalizeProxyUrl(raw) {
+  const text = String(raw ?? '').trim()
+  if (text === '') return undefined
+  let value = text
+  if (text.includes('=')) {
+    const parts = Object.fromEntries(text.split(';').map(entry => entry.split('=').map(part => part.trim())))
+    value = parts.https || parts.http || ''
+  }
+  if (value === '') return undefined
+  const url = /^[a-z]+:\/\//i.test(value) ? value : `http://${value}`
+  try {
+    const parsed = new URL(url)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || !parsed.port) return undefined
+    return parsed.origin
+  } catch {
+    return undefined
+  }
+}
+
+/** Read the active system proxy from the environment or Windows WinINET settings. */
+export function detectSystemProxy(env = process.env, platform = process.platform, readWininet = readWininetProxy) {
+  const direct = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy
+  const fromEnv = normalizeProxyUrl(direct)
+  if (fromEnv !== undefined) return fromEnv
+  return platform === 'win32' ? normalizeProxyUrl(readWininet()) : undefined
+}
+
+function readWininetProxy() {
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+  try {
+    const enabled = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', timeout: 2000 })
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(enabled)) return undefined
+    const server = execFileSync('reg.exe', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', timeout: 2000 })
+    const match = server.match(/ProxyServer\s+REG_SZ\s+(.+)/i)
+    return match === null ? undefined : normalizeProxyUrl(match[1])
+  } catch {
+    return undefined
+  }
+}
+
+/** Load undici's ProxyAgent/fetch from the host installation; absent means degrade to direct fetch. */
+function loadProxiedFetch(proxyUrl, env = process.env) {
+  if (proxyUrl === undefined) return null
+  const bases = []
+  if (env.DSH_INSTALL_DIR) bases.push(join(env.DSH_INSTALL_DIR, 'package.json'))
+  if (process.execPath) {
+    bases.push(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json'))
+  }
+  for (const arg of process.argv) {
+    const match = /^(.+[\\/]app\.asar[\\/]dsh)[\\/]/i.exec(String(arg))
+    if (match) bases.push(join(match[1], 'package.json'))
+  }
+  for (const base of bases) try {
+    const undici = createRequire(base)('undici')
+    if (typeof undici.ProxyAgent !== 'function' || typeof undici.fetch !== 'function') continue
+    const dispatcher = new undici.ProxyAgent(proxyUrl)
+    return (url, init) => undici.fetch(url, { ...init, dispatcher })
+  } catch {}
+  return null
+}
+
+/** Catalog source fetch: honors the system proxy when available, degrades to direct fetch. */
+export function createCatalogFetch(options = {}) {
+  const env = options.env ?? process.env
+  const proxyUrl = options.proxyUrl === undefined ? detectSystemProxy(env) : options.proxyUrl
+  const proxiedFetch = options.proxiedFetch === undefined ? loadProxiedFetch(proxyUrl, env) : options.proxiedFetch
+  const directFetch = options.directFetch ?? fetch
+  const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS
+  return async (url) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const init = { signal: controller.signal, headers: { accept: 'application/json' } }
+    try {
+      let response
+      if (proxiedFetch) {
+        try { response = await proxiedFetch(url, init) }
+        catch (proxyError) {
+          response = await directFetch(url, init)
+        }
+      } else {
+        response = await directFetch(url, init)
+      }
+      return { ok: response.ok, status: response.status, text: await response.text() }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
 
 function readValue(value, fallback) {
   const current = value !== null && typeof value === 'object' && typeof value.get === 'function'
@@ -67,7 +158,7 @@ export function createCatalogHandler({ core, fetchJson, homeDir, region = core.D
     const file = core.cachePath(homeDir)
     const cached = core.readCache(file)
     const usableCache = cached !== null && cached.source === wanted
-    if (!refresh && usableCache && now() - cached.at < core.CATALOG_TTL_MS) {
+    if (!refresh && usableCache) {
       return view(cached, false, selected)
     }
     try {
@@ -109,19 +200,7 @@ export function apply(ctx, config) {
     hostCtx.effect(() => {
       const list = createCatalogHandler({
         core: catalogCore,
-        fetchJson: async (url) => {
-          const controller = new AbortController()
-          const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-          try {
-            const res = await fetch(url, {
-              signal: controller.signal,
-              headers: { accept: 'application/json' },
-            })
-            return { ok: res.ok, status: res.status, text: await res.text() }
-          } finally {
-            clearTimeout(timer)
-          }
-        },
+        fetchJson: createCatalogFetch(),
         homeDir: process.env.DSH_HOME || join(homedir(), '.dsh'),
         region: readValue(config?.catalogRegion, catalogCore.DEFAULT_CATALOG_REGION),
       })
